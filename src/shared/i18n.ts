@@ -12,6 +12,7 @@ const MESSAGES = {
   'app.loadError': { en: 'Could not load Sloyka state: {error}', ru: 'Не удалось загрузить данные Sloyka: {error}' },
 
   'tray.show': { en: 'Show Sloyka', ru: 'Показать Sloyka' },
+  'tray.hide': { en: 'Hide to tray', ru: 'Свернуть в трей' },
   'tray.refresh': { en: 'Refresh feeds', ru: 'Обновить ленты' },
   'tray.quit': { en: 'Quit', ru: 'Выход' },
 

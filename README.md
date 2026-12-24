@@ -15,7 +15,7 @@ Built with **Electron + TypeScript + DeepSeek** (OpenAI-compatible chat completi
 - **Local mode** — without an API key Sloyka still works: summaries, tags and a grouped digest are generated locally with an extractive summarizer. Every AI panel is clearly labelled as local vs. DeepSeek.
 - **Reader drawer** — full excerpt, hero image, AI briefing, star, open-original, re-summarize.
 - **Automatic background refresh** — configurable interval (or 0 to turn it off), auto-summarize of new stories (limit per refresh), auto-ranking of new stories when a key is configured.
-- **Minimize to tray** — the window hides to a tray icon with Show / Refresh / Quit actions; click the icon to bring it back.
+- **Tray icon** — always visible in the system tray with Show / Hide / Refresh / Quit actions; minimizing the window hides it to the tray, clicking the icon brings it back.
 - **Installers for Linux, Windows and macOS** — electron-builder config producing AppImage/deb, NSIS installer and dmg/zip (see Building installers).
 - **Search, filters, unread/starred views** — persistent state in a single JSON file.
 - **English and Russian interface** — switch the UI language with the EN/RU toggle in the sidebar footer or in Settings (Auto follows the system locale). The whole interface, dates, plurals, dialogs, toasts and error messages are localized.
@@ -99,7 +99,7 @@ npm run dist:mac     # release/Sloyka-0.1.0-mac-<arch>.dmg / .zip
 
 ## Tray icon
 
-Minimizing the window hides it to the system tray instead of the taskbar (if no tray icon can be created, e.g. an unsupported desktop environment, the window minimizes normally). While hidden, the tray icon's menu offers **Show Sloyka**, **Refresh feeds** and **Quit**; clicking the tray icon (or launching Sloyka a second time) restores the window and removes the tray icon. Menu labels follow the interface language. Closing the window still quits on Windows/Linux (on macOS the app stays in the Dock, as usual).
+The tray (system notification area) icon is always present while Sloyka runs, independent of the window state. Its menu offers **Show Sloyka**, **Hide to tray**, **Refresh feeds** and **Quit**; clicking the tray icon or launching Sloyka a second time restores the window. Minimizing the window hides it to the tray instead of the taskbar (if no tray icon can be created, e.g. an unsupported desktop environment, the window minimizes normally). Menu labels follow the interface language. Closing the window still quits on Windows/Linux (on macOS the app stays in the Dock, as usual).
 
 ## Architecture
 

@@ -613,6 +613,8 @@ function buildTrayMenu(): Electron.Menu {
   const lang = uiLang();
   return Menu.buildFromTemplate([
     { label: t(lang, 'tray.show'), click: () => showMainWindow() },
+    { label: t(lang, 'tray.hide'), click: () => hideMainWindow() },
+    { type: 'separator' },
     { label: t(lang, 'tray.refresh'), click: () => void refreshFeeds().catch((err) => console.error('[refresh] tray refresh failed:', err)) },
     { type: 'separator' },
     { label: t(lang, 'tray.quit'), click: () => app.quit() },
@@ -649,6 +651,14 @@ function destroyTray(): void {
   tray = null;
 }
 
+/** Hide the main window to the tray (keeps the tray icon visible). */
+function hideMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!ensureTray()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.hide();
+}
+
 function showMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
@@ -658,7 +668,6 @@ function showMainWindow(): void {
     mainWindow.show();
     mainWindow.focus();
   }
-  destroyTray();
 }
 
 // ---------------------------------------------------------------------------
@@ -786,6 +795,7 @@ if (!gotLock) {
     store = new Store(dataDir);
     registerIpc();
     buildMenu();
+    ensureTray();
     createWindow();
     restartScheduler();
     maybeInitialRefresh();

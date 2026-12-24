@@ -1,0 +1,42 @@
+{
+  "name": "sloyka",
+  "version": "0.1.0",
+  "description": "Sloyka - Fresh News / Слойка - Свежие Новости: personal AI news aggregator (Electron + TypeScript + DeepSeek)",
+  "main": "dist/main/index.js",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "dev": "node scripts/build.mjs --watch",
+    "test": "node scripts/build-tests.mjs && node --test dist-tests/",
+    "test:e2e": "npm run build && node e2e/run.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/quasin/sloyka.git"
+  },
+  "keywords": [
+    "news",
+    "ai",
+    "deepseek",
+    "electron",
+    "rss",
+    "aggregator"
+  ],
+  "author": "",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/quasin/sloyka/issues"
+  },
+  "homepage": "https://github.com/quasin/sloyka#readme",
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "electron": "^45.8.2",
+    "esbuild": "^0.28.2",
+    "fast-xml-parser": "^5.12.2",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2"
+  }
+}

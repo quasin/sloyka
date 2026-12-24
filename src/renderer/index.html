@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sloyka — Fresh News</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40" width="34" height="34">
+              <path d="M20 4 L36 12 L20 20 L4 12 Z" fill="#f0a83c" />
+              <path d="M20 13 L36 21 L20 29 L4 21 Z" fill="#c9822a" />
+              <path d="M20 22 L36 30 L20 38 L4 30 Z" fill="#8f5a1c" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <div class="brand-name">Слойка</div>
+            <div class="brand-sub">Fresh News · AI</div>
+          </div>
+        </div>
+        <nav id="nav" class="nav" aria-label="Views"></nav>
+        <div class="sidebar-section">
+          <div class="section-head">
+            <span class="section-label">Sources</span>
+            <div class="section-actions">
+              <button class="icon-btn" data-action="add-source" title="Add feed">
+                <svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 5v14M5 12h14" /></svg>
+              </button>
+              <button class="icon-btn" data-action="import-opml" title="Import OPML">
+                <svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v11m0 0l-4-4m4 4l4-4M4 17v3h16v-3" /></svg>
+              </button>
+            </div>
+          </div>
+          <div id="source-list" class="source-list"></div>
+        </div>
+        <div id="sidebar-footer" class="sidebar-footer"></div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div class="topbar-title">
+            <h1 id="view-title">For You</h1>
+            <p id="view-sub"></p>
+          </div>
+          <div class="topbar-tools">
+            <label class="search">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+              <input id="search" type="search" placeholder="Search articles…" autocomplete="off" spellcheck="false" />
+            </label>
+            <div id="sort-seg" class="segmented" role="group" aria-label="Sort"></div>
+            <label id="unread-toggle" class="toggle-pill" title="Show unread only">
+              <input id="unread-only" type="checkbox" />
+              <span>Unread</span>
+            </label>
+            <button id="btn-refresh" class="btn btn-primary" data-action="refresh" title="Fetch latest stories (R)">
+              <svg viewBox="0 0 24 24" width="15" height="15"><path d="M20 11a8 8 0 10-2.3 5.7M20 5v6h-6" /></svg>
+              <span id="btn-refresh-label">Refresh</span>
+            </button>
+          </div>
+        </header>
+        <div id="status-strip" class="status-strip hidden"></div>
+        <section id="list-view" class="list-view">
+          <div id="article-list" class="article-list"></div>
+        </section>
+        <section id="digest-view" class="digest-view hidden"></section>
+      </main>
+    </div>
+
+    <div id="detail-backdrop" class="drawer-backdrop hidden"></div>
+    <aside id="detail" class="detail hidden" aria-label="Article detail"></aside>
+    <div id="modal-root"></div>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

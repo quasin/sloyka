@@ -1,0 +1,640 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  analyzeArticleWithAi,
+  generateDigestWithAi,
+  localAnalyze,
+  localDigest,
+  rankArticlesWithAi,
+  testDeepSeekConnection,
+} from './ai';
+import { DeepSeekError } from './deepseek';
+import { fetchFeed, parseOpml } from './feeds';
+import { articleIdFor, serializeState, Store } from './store';
+import {
+  IPC,
+  type AppEvent,
+  type AppInfo,
+  type Article,
+  type ConnectionResult,
+  type Digest,
+  type FetchResult,
+  type SerializedState,
+  type Settings,
+  type Source,
+  type SourceInput,
+} from '../shared/types';
+
+let mainWindow: BrowserWindow | null = null;
+let store: Store;
+let dataDir = '';
+let refreshing: Promise<FetchResult> | null = null;
+let ranking = false;
+let digesting = false;
+let refreshTimer: NodeJS.Timeout | null = null;
+
+const summarizeInFlight = new Map<string, Promise<Article>>();
+const aiPending = new Set<string>();
+let aiBatchTotal = 0;
+let aiBatchDone = 0;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function broadcast(event: AppEvent): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('app:event', event);
+  }
+}
+
+function toast(kind: 'info' | 'success' | 'error', message: string): void {
+  broadcast({ type: 'toast', kind, message });
+}
+
+function effectiveSettings(): Settings {
+  const s = store.state.settings;
+  return {
+    ...s,
+    deepseekApiKey: s.deepseekApiKey || process.env.DEEPSEEK_API_KEY || '',
+    baseUrl: process.env.SLOYKA_DEEPSEEK_BASE_URL || s.baseUrl,
+  };
+}
+
+function serialize(): SerializedState {
+  const out = serializeState(store.state);
+  out.settings.hasApiKey = effectiveSettings().deepseekApiKey.length > 0;
+  return out;
+}
+
+function emitStateChanged(): void {
+  broadcast({ type: 'state-changed' });
+}
+
+function emitArticle(article: Article): void {
+  broadcast({ type: 'article-updated', article });
+}
+
+function requireArticle(id: string): Article {
+  const article = store.getArticle(id);
+  if (!article) throw new Error('Article not found');
+  return article;
+}
+
+function openExternalSafe(rawUrl: string): void {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid URL');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('Only http(s) links can be opened');
+  }
+  void shell.openExternal(url.toString());
+}
+
+// ---------------------------------------------------------------------------
+// Refresh & AI orchestration
+// ---------------------------------------------------------------------------
+
+function refreshFeeds(): Promise<FetchResult> {
+  if (refreshing) return refreshing;
+  refreshing = doRefreshFeeds().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+async function doRefreshFeeds(): Promise<FetchResult> {
+  const settings = effectiveSettings();
+  const sources = store.state.sources.filter((s) => s.enabled);
+  const result: FetchResult = { added: 0, errors: 0, perSource: [] };
+  if (sources.length === 0) {
+    toast('info', 'No enabled sources. Add a source in the sidebar to start.');
+    return result;
+  }
+
+  broadcast({ type: 'refresh-start', sources: sources.length });
+  let done = 0;
+  await Promise.all(
+    sources.map(async (source) => {
+      let added = 0;
+      let error: string | undefined;
+      try {
+        const feed = await fetchFeed(source.url, { maxItems: settings.maxPerFeed });
+        const now = Date.now();
+        const articles: Article[] = feed.items.map((item) => {
+          const link = item.link || source.url;
+          return {
+            id: articleIdFor(link, item.title),
+            sourceId: source.id,
+            sourceName: source.name,
+            title: item.title,
+            link,
+            author: item.author,
+            publishedAt: item.publishedAt,
+            fetchedAt: now,
+            content: item.content,
+            imageUrl: item.imageUrl,
+            read: false,
+            starred: false,
+            aiStatus: 'idle',
+          };
+        });
+        added = store.upsertArticles(articles).length;
+      } catch (err) {
+        error = (err as Error).message;
+        result.errors++;
+      }
+      store.markSourceFetched(source.id, error, added);
+      result.added += added;
+      result.perSource.push({ sourceId: source.id, name: source.name, added, error });
+      done++;
+      broadcast({
+        type: 'refresh-progress',
+        sourceName: source.name,
+        added,
+        error,
+        done,
+        total: sources.length,
+      });
+    }),
+  );
+
+  store.flush();
+  broadcast({ type: 'refresh-done', added: result.added, errors: result.errors });
+  emitStateChanged();
+
+  // Kick off background AI work (not awaited so the UI updates immediately).
+  void postRefreshAi();
+  return result;
+}
+
+async function postRefreshAi(): Promise<void> {
+  const settings = effectiveSettings();
+  const hasKey = settings.deepseekApiKey.length > 0;
+
+  if (settings.autoSummarize) {
+    const candidates = [...store.state.articles]
+      .filter((a) => a.aiStatus === 'idle')
+      .sort((a, b) => b.publishedAt - a.publishedAt)
+      .slice(0, settings.summarizeLimit);
+    for (const art of candidates) {
+      scheduleSummarize(art.id, false);
+    }
+  }
+
+  if (hasKey && !ranking) {
+    const unranked = [...store.state.articles]
+      .filter((a) => typeof a.relevance !== 'number')
+      .sort((a, b) => b.publishedAt - a.publishedAt)
+      .slice(0, 40);
+    if (unranked.length >= 3) {
+      try {
+        await rankArticles(unranked.map((a) => a.id), false);
+      } catch (err) {
+        console.error('[ai] auto-rank failed:', (err as Error).message);
+      }
+    }
+  }
+}
+
+function scheduleSummarize(id: string, force: boolean): Promise<Article> {
+  const existing = summarizeInFlight.get(id);
+  if (existing) return existing;
+  const article = requireArticle(id);
+  if (!force && article.aiStatus === 'done') return Promise.resolve(article);
+
+  aiPending.add(id);
+  aiBatchTotal = Math.max(aiBatchTotal, aiBatchDone + aiPending.size);
+  broadcast({ type: 'ai-progress', pending: aiPending.size, done: aiBatchDone, total: aiBatchTotal });
+
+  const task = (async () => {
+    const pending = store.patchArticle(id, { aiStatus: 'pending', aiError: undefined });
+    if (pending) emitArticle(pending);
+
+    const settings = effectiveSettings();
+    let patch: Partial<Article>;
+    try {
+      if (!settings.deepseekApiKey) {
+        patch = { ...localAnalyze(article, settings), aiStatus: 'done', aiError: undefined };
+      } else {
+        try {
+          const analysis = await analyzeArticleWithAi(article, settings);
+          patch = { ...analysis, aiStatus: 'done', aiError: undefined };
+        } catch (err) {
+          const message = (err as Error).message || 'AI request failed';
+          patch = {
+            ...localAnalyze(article, settings),
+            aiStatus: 'error',
+            aiError: message,
+          };
+        }
+      }
+    } catch (err) {
+      patch = { aiStatus: 'error', aiError: (err as Error).message || 'Summarization failed' };
+    }
+
+    const updated = store.patchArticle(id, patch) ?? article;
+    store.scheduleSave();
+    emitArticle(updated);
+    return updated;
+  })();
+
+  summarizeInFlight.set(id, task);
+  void task.finally(() => {
+    summarizeInFlight.delete(id);
+    aiPending.delete(id);
+    aiBatchDone++;
+    if (aiPending.size === 0) {
+      broadcast({ type: 'ai-progress', pending: 0, done: aiBatchDone, total: aiBatchTotal });
+      aiBatchTotal = 0;
+      aiBatchDone = 0;
+    } else {
+      broadcast({ type: 'ai-progress', pending: aiPending.size, done: aiBatchDone, total: aiBatchTotal });
+    }
+  });
+  return task;
+}
+
+async function summarizeArticle(id: string, force: boolean): Promise<Article> {
+  const article = requireArticle(id);
+  if (!force && article.aiStatus === 'done') return article;
+  return scheduleSummarize(id, true);
+}
+
+async function rankArticles(ids: string[], onlyUnranked: boolean): Promise<{ updated: number }> {
+  const settings = effectiveSettings();
+  if (!settings.deepseekApiKey) throw new Error('Add a DeepSeek API key in Settings to rank articles with AI');
+  const targets = ids
+    .map((id) => store.getArticle(id))
+    .filter((a): a is Article => !!a)
+    .filter((a) => !onlyUnranked || typeof a.relevance !== 'number')
+    .slice(0, 50);
+  if (targets.length === 0) return { updated: 0 };
+
+  ranking = true;
+  try {
+    const scores = await rankArticlesWithAi(targets, settings);
+    let updated = 0;
+    for (const [id, score] of scores) {
+      const art = store.getArticle(id);
+      if (!art) continue;
+      art.relevance = score.relevance;
+      if (score.tags.length) art.tags = score.tags;
+      if (score.category) art.category = score.category;
+      updated++;
+    }
+    store.scheduleSave();
+    emitStateChanged();
+    return { updated };
+  } finally {
+    ranking = false;
+  }
+}
+
+async function generateDigest(): Promise<Digest> {
+  if (digesting) throw new Error('A digest is already being generated');
+  const articles = [...store.state.articles];
+  if (articles.length === 0) throw new Error('No articles yet — refresh your feeds first');
+  const settings = effectiveSettings();
+  const ranked = articles
+    .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0) || b.publishedAt - a.publishedAt)
+    .slice(0, 25);
+
+  digesting = true;
+  broadcast({ type: 'ai-progress', pending: 1, done: 0, total: 1 });
+  try {
+    const now = Date.now();
+    let digest: Digest;
+    if (settings.deepseekApiKey) {
+      digest = await generateDigestWithAi(ranked, settings, {}, now);
+    } else {
+      digest = localDigest(ranked, settings, now);
+    }
+    store.addDigest(digest);
+    store.flush();
+    broadcast({ type: 'digest-updated', digest });
+    emitStateChanged();
+    return digest;
+  } finally {
+    digesting = false;
+    broadcast({ type: 'ai-progress', pending: 0, done: 1, total: 1 });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Scheduler
+// ---------------------------------------------------------------------------
+
+function restartScheduler(): void {
+  if (refreshTimer) {
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+  const minutes = store.state.settings.refreshMinutes;
+  if (!minutes || minutes <= 0) return;
+  refreshTimer = setInterval(() => {
+    void refreshFeeds().catch((err) => console.error('[refresh] scheduled refresh failed:', err));
+  }, minutes * 60_000);
+}
+
+function maybeInitialRefresh(): void {
+  const minutes = store.state.settings.refreshMinutes;
+  const anyEnabled = store.state.sources.some((s) => s.enabled);
+  if (!anyEnabled || !minutes) return;
+  const latest = Math.max(0, ...store.state.sources.map((s) => s.lastFetchedAt ?? 0));
+  const stale = Date.now() - latest > minutes * 60_000;
+  if (stale) {
+    setTimeout(() => {
+      void refreshFeeds().catch((err) => console.error('[refresh] initial refresh failed:', err));
+    }, 1200);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// IPC
+// ---------------------------------------------------------------------------
+
+function registerIpc(): void {
+  ipcMain.handle(IPC.getState, () => serialize());
+
+  ipcMain.handle(IPC.updateSettings, (_e, patch: Partial<Settings>) => {
+    const before = store.state.settings.refreshMinutes;
+    store.updateSettings(patch ?? {});
+    if (store.state.settings.refreshMinutes !== before) restartScheduler();
+    store.flush();
+    emitStateChanged();
+    return serialize();
+  });
+
+  ipcMain.handle(IPC.testConnection, async (_e, draft?: Partial<Settings>): Promise<ConnectionResult> => {
+    const base = effectiveSettings();
+    const merged: Settings = {
+      ...base,
+      ...(draft ?? {}),
+      deepseekApiKey:
+        (draft && typeof draft.deepseekApiKey === 'string' && draft.deepseekApiKey.trim()) || base.deepseekApiKey,
+    };
+    return testDeepSeekConnection(merged);
+  });
+
+  ipcMain.handle(IPC.addSource, async (_e, input: SourceInput): Promise<Source> => {
+    if (!input || typeof input.url !== 'string' || !input.url.trim()) throw new Error('Feed URL is required');
+    const source = store.addSource(input);
+    try {
+      const feed = await fetchFeed(source.url, { maxItems: 1, timeoutMs: 15000 });
+      if (!input.name || !input.name.trim()) store.renameSource(source.id, feed.title);
+      const fresh = store.state.sources.find((s) => s.id === source.id) ?? source;
+      fresh.lastFetchedAt = Date.now();
+      fresh.lastError = undefined;
+      store.flush();
+      emitStateChanged();
+      toast('success', `Added ${fresh.name}`);
+      return fresh;
+    } catch (err) {
+      store.removeSource(source.id);
+      store.flush();
+      const message = (err as Error).message;
+      emitStateChanged();
+      throw new Error(`Could not add feed: ${message}`);
+    }
+  });
+
+  ipcMain.handle(IPC.removeSource, (_e, id: string) => {
+    store.removeSource(id);
+    store.flush();
+    emitStateChanged();
+  });
+
+  ipcMain.handle(IPC.toggleSource, (_e, id: string, enabled?: boolean) => {
+    const src = store.toggleSource(id, enabled);
+    store.flush();
+    emitStateChanged();
+    return src;
+  });
+
+  ipcMain.handle(IPC.pickOpml, async (): Promise<{ imported: number } | null> => {
+    const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
+    const options: Electron.OpenDialogOptions = {
+      title: 'Import OPML subscriptions',
+      properties: ['openFile'],
+      filters: [{ name: 'OPML', extensions: ['opml', 'xml'] }],
+    };
+    const chosen = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    if (chosen.canceled || chosen.filePaths.length === 0) return null;
+    const xml = await readFile(chosen.filePaths[0], 'utf8');
+    const outlines = parseOpml(xml);
+    let imported = 0;
+    for (const o of outlines) {
+      try {
+        store.addSource({ name: o.name, url: o.url, category: o.category });
+        imported++;
+      } catch {
+        /* skip duplicates / invalid */
+      }
+    }
+    store.flush();
+    emitStateChanged();
+    toast(imported ? 'success' : 'info', imported ? `Imported ${imported} feeds` : 'No new feeds found in OPML');
+    return { imported };
+  });
+
+  ipcMain.handle(IPC.fetchFeeds, () => refreshFeeds());
+
+  ipcMain.handle(IPC.summarizeArticle, (_e, id: string, force?: boolean) => summarizeArticle(id, Boolean(force)));
+
+  ipcMain.handle(IPC.rankArticles, async () => {
+    const ids = [...store.state.articles]
+      .sort((a, b) => b.publishedAt - a.publishedAt)
+      .slice(0, 50)
+      .map((a) => a.id);
+    const res = await rankArticles(ids, false);
+    if (res.updated === 0) throw new Error('DeepSeek did not return any scores');
+    toast('success', `Ranked ${res.updated} articles for your interests`);
+    return res;
+  });
+
+  ipcMain.handle(IPC.generateDigest, () => generateDigest());
+
+  ipcMain.handle(IPC.deleteDigest, (_e, id: string) => {
+    store.deleteDigest(id);
+    store.flush();
+    emitStateChanged();
+  });
+
+  ipcMain.handle(IPC.updateArticle, (_e, id: string, patch: { read?: boolean; starred?: boolean }) => {
+    const clean: Partial<Article> = {};
+    if (typeof patch?.read === 'boolean') clean.read = patch.read;
+    if (typeof patch?.starred === 'boolean') clean.starred = patch.starred;
+    const updated = store.patchArticle(id, clean);
+    if (!updated) throw new Error('Article not found');
+    store.scheduleSave();
+    emitArticle(updated);
+    return updated;
+  });
+
+  ipcMain.handle(IPC.markAllRead, () => {
+    const n = store.markAllRead();
+    store.flush();
+    emitStateChanged();
+    return n;
+  });
+
+  ipcMain.handle(IPC.openExternal, (_e, url: string) => {
+    openExternalSafe(url);
+  });
+
+  ipcMain.handle(IPC.getAppInfo, (): AppInfo => {
+    return {
+      version: app.getVersion(),
+      dataDir,
+      hasEnvKey: Boolean(process.env.DEEPSEEK_API_KEY),
+      platform: process.platform,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Window & lifecycle
+// ---------------------------------------------------------------------------
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 1080,
+    minHeight: 680,
+    show: false,
+    backgroundColor: '#12100e',
+    title: 'Sloyka — Fresh News',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+    },
+  });
+
+  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      openExternalSafe(url);
+    } catch {
+      /* ignore */
+    }
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const current = mainWindow?.webContents.getURL() ?? '';
+    if (url !== current) {
+      event.preventDefault();
+      try {
+        openExternalSafe(url);
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+
+  void mainWindow.loadFile(join(__dirname, '../renderer/index.html'));
+  if (process.env.SLOYKA_DEVTOOLS === '1') {
+    mainWindow.webContents.openDevTools({ mode: 'detach' });
+  }
+}
+
+function buildMenu(): void {
+  const template: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: 'Help',
+      submenu: [
+        {
+          label: 'About Sloyka',
+          click: () => {
+            void dialog.showMessageBox({
+              type: 'info',
+              title: 'Sloyka — Fresh News',
+              message: `Sloyka ${app.getVersion()}`,
+              detail: 'Personal news AI aggregator\nElectron + TypeScript + DeepSeek\n\nData folder: ' + dataDir,
+            });
+          },
+        },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    dataDir = process.env.SLOYKA_DATA_DIR || app.getPath('userData');
+    store = new Store(dataDir);
+    registerIpc();
+    buildMenu();
+    createWindow();
+    restartScheduler();
+    maybeInitialRefresh();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('before-quit', () => {
+    try {
+      store?.flush();
+    } catch {
+      /* ignore */
+    }
+  });
+}
+
+// Keep linter aware DeepSeekError is part of the public surface for error typing.
+export { DeepSeekError };

@@ -1,0 +1,30 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import { IPC, type AppEvent, type SloykaApi } from '../shared/types';
+
+const api: SloykaApi = {
+  getState: () => ipcRenderer.invoke(IPC.getState),
+  updateSettings: (patch) => ipcRenderer.invoke(IPC.updateSettings, patch),
+  testConnection: (draft) => ipcRenderer.invoke(IPC.testConnection, draft),
+  addSource: (input) => ipcRenderer.invoke(IPC.addSource, input),
+  removeSource: (id) => ipcRenderer.invoke(IPC.removeSource, id),
+  toggleSource: (id, enabled) => ipcRenderer.invoke(IPC.toggleSource, id, enabled),
+  importOpml: () => ipcRenderer.invoke(IPC.pickOpml),
+  fetchFeeds: () => ipcRenderer.invoke(IPC.fetchFeeds),
+  summarizeArticle: (id, force) => ipcRenderer.invoke(IPC.summarizeArticle, id, force),
+  rankArticles: () => ipcRenderer.invoke(IPC.rankArticles),
+  generateDigest: () => ipcRenderer.invoke(IPC.generateDigest),
+  deleteDigest: (id) => ipcRenderer.invoke(IPC.deleteDigest, id),
+  updateArticle: (id, patch) => ipcRenderer.invoke(IPC.updateArticle, id, patch),
+  markAllRead: () => ipcRenderer.invoke(IPC.markAllRead),
+  openExternal: (url) => ipcRenderer.invoke(IPC.openExternal, url),
+  getAppInfo: () => ipcRenderer.invoke(IPC.getAppInfo),
+  onEvent: (callback: (event: AppEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: AppEvent) => callback(payload);
+    ipcRenderer.on('app:event', listener);
+    return () => {
+      ipcRenderer.removeListener('app:event', listener);
+    };
+  },
+};
+
+contextBridge.exposeInMainWorld('sloyka', api);

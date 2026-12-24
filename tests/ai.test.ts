@@ -1,0 +1,300 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  analyzeArticleWithAi,
+  buildAnalyzePrompt,
+  generateDigestWithAi,
+  localAnalyze,
+  localDigest,
+  normalizeAnalysis,
+  rankArticlesWithAi,
+  testDeepSeekConnection,
+} from '../src/main/ai';
+import { chatEndpoint, deepseekChat, parseJsonLoose } from '../src/main/deepseek';
+import { articleIdFor } from '../src/main/store';
+import type { Article, Settings } from '../src/shared/types';
+import type { DeepSeekConfig } from '../src/main/deepseek';
+
+const settings: Settings = {
+  deepseekApiKey: 'sk-test-key',
+  model: 'deepseek-chat',
+  baseUrl: 'https://api.deepseek.com',
+  interests: 'Artificial intelligence, TypeScript, startups',
+  language: 'en',
+  refreshMinutes: 30,
+  maxPerFeed: 25,
+  autoSummarize: true,
+  summarizeLimit: 8,
+};
+
+const chatCfg: DeepSeekConfig = {
+  apiKey: settings.deepseekApiKey,
+  baseUrl: settings.baseUrl,
+  model: settings.model,
+};
+
+function makeArticle(n: number, overrides: Partial<Article> = {}): Article {
+  const title = overrides.title ?? `Story number ${n} about AI`;
+  const link = overrides.link ?? `https://example.com/story-${n}`;
+  return {
+    id: overrides.id ?? articleIdFor(link, title),
+    sourceId: 'src_1',
+    sourceName: overrides.sourceName ?? 'Example News',
+    title,
+    link,
+    publishedAt: 1_700_000_000_000 + n * 60_000,
+    fetchedAt: 1_700_000_000_000,
+    content:
+      overrides.content ??
+      `DeepSeek released a new model for developers. The TypeScript SDK is faster and cheaper. Startups are adopting it quickly.`,
+    read: false,
+    starred: false,
+    aiStatus: 'idle',
+    ...overrides,
+  };
+}
+
+interface Captured {
+  url: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+  attempt: number;
+}
+
+function completion(content: string, status = 200): Response {
+  return new Response(
+    JSON.stringify({
+      choices: [{ message: { content } }],
+    }),
+    { status, headers: { 'Content-Type': 'application/json' } },
+  );
+}
+
+function captureFetch(responder: (req: Captured) => Response | Promise<Response>) {
+  const calls: Captured[] = [];
+  const impl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+    const req: Captured = {
+      url: String(input),
+      headers: (init?.headers ?? {}) as Record<string, string>,
+      body,
+      attempt: calls.length + 1,
+    };
+    calls.push(req);
+    return responder(req);
+  }) as unknown as typeof fetch;
+  return { impl, calls };
+}
+
+test('chatEndpoint normalizes base URLs', () => {
+  assert.equal(chatEndpoint('https://api.deepseek.com'), 'https://api.deepseek.com/chat/completions');
+  assert.equal(chatEndpoint('https://api.deepseek.com/'), 'https://api.deepseek.com/chat/completions');
+  assert.equal(chatEndpoint('https://proxy.example/v1'), 'https://proxy.example/v1/chat/completions');
+  assert.equal(
+    chatEndpoint('https://proxy.example/v1/chat/completions'),
+    'https://proxy.example/v1/chat/completions',
+  );
+});
+
+test('parseJsonLoose handles plain, fenced and prose-wrapped JSON', () => {
+  assert.deepEqual(parseJsonLoose('{"a":1}'), { a: 1 });
+  assert.deepEqual(parseJsonLoose('```json\n{"a":2}\n```'), { a: 2 });
+  assert.deepEqual(parseJsonLoose('Sure! Here you go: {"a":3} hope that helps'), { a: 3 });
+  assert.throws(() => parseJsonLoose('no json here'));
+});
+
+test('deepseekChat sends auth, JSON mode and returns content', async () => {
+  const { impl, calls } = captureFetch(() => completion('{"pong":true}'));
+  const text = await deepseekChat({
+    ...chatCfg,
+    system: 'sys',
+    user: 'usr',
+    json: true,
+    maxTokens: 123,
+    temperature: 0.1,
+    fetchImpl: impl,
+  });
+  assert.equal(text, '{"pong":true}');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.deepseek.com/chat/completions');
+  assert.equal(calls[0].headers.Authorization, 'Bearer sk-test-key');
+  assert.equal(calls[0].body.model, 'deepseek-chat');
+  assert.deepEqual(calls[0].body.response_format, { type: 'json_object' });
+  assert.equal(calls[0].body.max_tokens, 123);
+  assert.equal((calls[0].body.messages as unknown[]).length, 2);
+});
+
+test('deepseekChat retries 429 then succeeds; 401 fails fast', async () => {
+  const { impl, calls } = captureFetch((req) => {
+    if (req.attempt === 1) return new Response('{}', { status: 429, headers: { 'retry-after': '0' } });
+    return completion('ok');
+  });
+  const text = await deepseekChat({ ...chatCfg, system: 's', user: 'u', retries: 1, fetchImpl: impl });
+  assert.equal(text, 'ok');
+  assert.equal(calls.length, 2);
+
+  const fail = captureFetch(() => new Response(JSON.stringify({ error: { message: 'bad key' } }), { status: 401 }));
+  await assert.rejects(
+    deepseekChat({ ...chatCfg, system: 's', user: 'u', fetchImpl: fail.impl }),
+    /API key is invalid or missing \(401\)/,
+  );
+  assert.equal(fail.calls.length, 1);
+});
+
+test('deepseekChat requires key and model', async () => {
+  await assert.rejects(deepseekChat({ ...chatCfg, apiKey: '', system: 's', user: 'u' }), /No DeepSeek API key/);
+  await assert.rejects(deepseekChat({ ...chatCfg, model: '', system: 's', user: 'u' }), /No DeepSeek model/);
+});
+
+test('buildAnalyzePrompt includes interests, content and JSON schema', () => {
+  const prompt = buildAnalyzePrompt(makeArticle(1), settings);
+  assert.match(prompt, /Artificial intelligence, TypeScript, startups/);
+  assert.match(prompt, /DeepSeek released a new model/);
+  assert.match(prompt, /"relevance"/);
+  assert.match(prompt, /English/);
+  const ru = buildAnalyzePrompt(makeArticle(1), { ...settings, language: 'ru' });
+  assert.match(ru, /Russian/);
+});
+
+test('analyzeArticleWithAi parses and normalizes model JSON', async () => {
+  const { impl } = captureFetch(() =>
+    completion(
+      JSON.stringify({
+        summary: ['DeepSeek shipped a new model.', 'The SDK is faster.'],
+        keyPoints: ['Faster inference', 'Cheaper API'],
+        tags: ['AI', 'DeepSeek', 'ai'],
+        relevance: 140,
+        whyItMatters: 'Directly matches your AI interest.',
+        sentiment: 'positive',
+        category: 'Technology',
+      }),
+    ),
+  );
+  const article = makeArticle(2);
+  const analysis = await analyzeArticleWithAi(article, settings, { fetchImpl: impl });
+  assert.deepEqual(analysis.summary, ['DeepSeek shipped a new model.', 'The SDK is faster.']);
+  assert.deepEqual(analysis.keyPoints, ['Faster inference', 'Cheaper API']);
+  assert.deepEqual(analysis.tags, ['ai', 'deepseek', 'ai']);
+  assert.equal(analysis.relevance, 100);
+  assert.equal(analysis.sentiment, 'positive');
+  assert.equal(analysis.category, 'Technology');
+  assert.equal(analysis.aiModel, 'deepseek-chat');
+});
+
+test('normalizeAnalysis fills gaps from fallback and clamps values', () => {
+  const fallback = localAnalyze(makeArticle(3), settings);
+  const normalized = normalizeAnalysis(
+    { summary: 'single string', relevance: -20, sentiment: 'weird', whyItMatters: '', tags: [] },
+    fallback,
+  );
+  assert.deepEqual(normalized.summary, ['single string']);
+  assert.equal(normalized.relevance, 0);
+  assert.equal(normalized.sentiment, 'neutral');
+  assert.equal(normalized.whyItMatters, fallback.whyItMatters);
+  assert.deepEqual(normalized.tags, fallback.tags);
+});
+
+test('localAnalyze scores interest-matched articles higher', () => {
+  const relevant = makeArticle(4, { title: 'New DeepSeek AI model for TypeScript developers' });
+  const irrelevant = makeArticle(5, {
+    title: 'Local bakery wins award',
+    content: 'A bakery won a prize for its sourdough bread. The owner was happy.',
+  });
+  const a = localAnalyze(relevant, settings);
+  const b = localAnalyze(irrelevant, settings);
+  assert.ok(a.relevance > b.relevance, `${a.relevance} should exceed ${b.relevance}`);
+  assert.ok(a.summary.length > 0 && a.summary.length <= 3);
+  assert.ok(a.tags.length > 0);
+  assert.equal(a.aiModel, 'local-extractive');
+  assert.match(a.whyItMatters, /Matched with your interests/);
+  assert.match(b.whyItMatters, /Recent story from/);
+});
+
+test('rankArticlesWithAi maps scores and ignores unknown ids', async () => {
+  const articles = [makeArticle(6), makeArticle(7)];
+  const { impl, calls } = captureFetch(() =>
+    completion(
+      JSON.stringify({
+        scores: [
+          { id: articles[0].id, relevance: 87, tags: ['AI', 'DeepSeek'], category: 'Technology' },
+          { id: articles[1].id, relevance: '55', tags: [], category: '' },
+          { id: 'art_unknown', relevance: 99, tags: ['x'] },
+        ],
+      }),
+    ),
+  );
+  const scores = await rankArticlesWithAi(articles, settings, { fetchImpl: impl });
+  assert.equal(scores.size, 2);
+  assert.deepEqual(scores.get(articles[0].id), { relevance: 87, tags: ['ai', 'deepseek'], category: 'Technology' });
+  assert.deepEqual(scores.get(articles[1].id), { relevance: 55, tags: [], category: undefined });
+  assert.equal(scores.has('art_unknown'), false);
+  assert.equal(calls[0].body.response_format !== undefined, true);
+});
+
+test('generateDigestWithAi validates article ids and sections', async () => {
+  const articles = [makeArticle(8), makeArticle(9)];
+  const { impl } = captureFetch(() =>
+    completion(
+      JSON.stringify({
+        title: 'AI Digest',
+        intro: 'Top stories today.',
+        sections: [
+          {
+            heading: 'AI',
+            items: [
+              { title: 'DeepSeek news', summary: 'A new model.', articleIds: [articles[0].id, 'art_nope'] },
+              { title: 'Bad item', summary: 'No valid ids', articleIds: ['art_nope'] },
+              { title: '', summary: 'No title', articleIds: [articles[1].id] },
+            ],
+          },
+          { heading: 'Empty', items: [] },
+        ],
+      }),
+    ),
+  );
+  const now = Date.parse('2026-12-25T00:00:00Z');
+  const digest = await generateDigestWithAi(articles, settings, { fetchImpl: impl }, now);
+  assert.equal(digest.title, 'AI Digest');
+  assert.equal(digest.intro, 'Top stories today.');
+  assert.equal(digest.sections.length, 1);
+  assert.equal(digest.sections[0].items.length, 1);
+  assert.deepEqual(digest.sections[0].items[0].articleIds, [articles[0].id]);
+  assert.deepEqual(digest.articleIds, [articles[0].id]);
+  assert.equal(digest.model, 'deepseek-chat');
+  assert.equal(digest.createdAt, now);
+});
+
+test('generateDigestWithAi throws when the model returns an empty digest', async () => {
+  const { impl } = captureFetch(() => completion(JSON.stringify({ title: 'x', intro: '', sections: [] })));
+  await assert.rejects(generateDigestWithAi([makeArticle(10)], settings, { fetchImpl: impl }), /empty digest/);
+});
+
+test('localDigest groups top stories and is usable without an API key', () => {
+  const articles = [
+    makeArticle(11, { title: 'AI startup raises funds', category: 'Technology' }),
+    makeArticle(12, { title: 'Bakery news', content: 'Bread is good.', category: 'General' }),
+    makeArticle(13, { title: 'AI regulation update' }),
+  ];
+  const digest = localDigest(articles, { ...settings, deepseekApiKey: '' }, 12345);
+  assert.equal(digest.createdAt, 12345);
+  assert.equal(digest.model, 'local-extractive');
+  assert.ok(digest.sections.length >= 1);
+  assert.ok(digest.sections.every((s) => s.items.length > 0));
+  assert.equal(digest.articleIds.length, 3);
+  assert.match(digest.intro, /Local digest/);
+});
+
+test('testDeepSeekConnection reports success and failures', async () => {
+  const ok = captureFetch(() => completion('{"pong": true}'));
+  const success = await testDeepSeekConnection(settings, { fetchImpl: ok.impl });
+  assert.equal(success.ok, true);
+  assert.match(success.message, /Connected to deepseek-chat/);
+
+  const unauthorized = captureFetch(() => new Response('{}', { status: 401 }));
+  const failure = await testDeepSeekConnection(settings, { fetchImpl: unauthorized.impl });
+  assert.equal(failure.ok, false);
+  assert.match(failure.message, /401/);
+
+  const noKey = await testDeepSeekConnection({ ...settings, deepseekApiKey: '' });
+  assert.equal(noKey.ok, false);
+});

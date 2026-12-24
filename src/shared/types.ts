@@ -126,6 +126,7 @@ export const IPC = {
   removeSource: 'sources:remove',
   toggleSource: 'sources:toggle',
   fetchFeeds: 'feeds:fetch',
+  refreshSource: 'feeds:refresh-source',
   summarizeArticle: 'ai:summarize',
   rankArticles: 'ai:rank',
   generateDigest: 'ai:digest',
@@ -153,6 +154,7 @@ export interface SloykaApi {
   toggleSource(id: string, enabled?: boolean): Promise<Source>;
   importOpml(): Promise<{ imported: number } | null>;
   fetchFeeds(): Promise<FetchResult>;
+  refreshSource(id: string): Promise<FetchResult>;
   summarizeArticle(id: string, force?: boolean): Promise<Article>;
   rankArticles(): Promise<{ updated: number }>;
   generateDigest(): Promise<Digest>;

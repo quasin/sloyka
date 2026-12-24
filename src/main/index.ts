@@ -124,6 +124,38 @@ function refreshFeeds(): Promise<FetchResult> {
   return refreshing;
 }
 
+async function fetchIntoStore(source: Source, maxPerFeed: number): Promise<{ added: number; error?: string }> {
+  let added = 0;
+  let error: string | undefined;
+  try {
+    const feed = await fetchFeed(source.url, { maxItems: maxPerFeed });
+    const now = Date.now();
+    const articles: Article[] = feed.items.map((item) => {
+      const link = item.link || source.url;
+      return {
+        id: articleIdFor(link, item.title),
+        sourceId: source.id,
+        sourceName: source.name,
+        title: item.title,
+        link,
+        author: item.author,
+        publishedAt: item.publishedAt,
+        fetchedAt: now,
+        content: item.content,
+        imageUrl: item.imageUrl,
+        read: false,
+        starred: false,
+        aiStatus: 'idle',
+      };
+    });
+    added = store.upsertArticles(articles).length;
+  } catch (err) {
+    error = (err as Error).message;
+  }
+  store.markSourceFetched(source.id, error, added);
+  return { added, error };
+}
+
 async function doRefreshFeeds(): Promise<FetchResult> {
   const settings = effectiveSettings();
   const sources = store.state.sources.filter((s) => s.enabled);
@@ -137,35 +169,8 @@ async function doRefreshFeeds(): Promise<FetchResult> {
   let done = 0;
   await Promise.all(
     sources.map(async (source) => {
-      let added = 0;
-      let error: string | undefined;
-      try {
-        const feed = await fetchFeed(source.url, { maxItems: settings.maxPerFeed });
-        const now = Date.now();
-        const articles: Article[] = feed.items.map((item) => {
-          const link = item.link || source.url;
-          return {
-            id: articleIdFor(link, item.title),
-            sourceId: source.id,
-            sourceName: source.name,
-            title: item.title,
-            link,
-            author: item.author,
-            publishedAt: item.publishedAt,
-            fetchedAt: now,
-            content: item.content,
-            imageUrl: item.imageUrl,
-            read: false,
-            starred: false,
-            aiStatus: 'idle',
-          };
-        });
-        added = store.upsertArticles(articles).length;
-      } catch (err) {
-        error = (err as Error).message;
-        result.errors++;
-      }
-      store.markSourceFetched(source.id, error, added);
+      const { added, error } = await fetchIntoStore(source, settings.maxPerFeed);
+      if (error) result.errors++;
       result.added += added;
       result.perSource.push({ sourceId: source.id, name: source.name, added, error });
       done++;
@@ -185,6 +190,42 @@ async function doRefreshFeeds(): Promise<FetchResult> {
   emitStateChanged();
 
   // Kick off background AI work (not awaited so the UI updates immediately).
+  void postRefreshAi();
+  return result;
+}
+
+/** Refresh one channel's feed on demand (clicking its icon in the sidebar). */
+async function refreshSingleSource(sourceId: string): Promise<FetchResult> {
+  const source = store.state.sources.find((s) => s.id === sourceId);
+  if (!source) throw new Error('Source not found');
+  if (refreshing) {
+    const full = await refreshing;
+    const own = full.perSource.find((p) => p.sourceId === sourceId);
+    return {
+      added: own?.added ?? 0,
+      errors: own?.error ? 1 : 0,
+      perSource: own ? [own] : [],
+    };
+  }
+
+  const settings = effectiveSettings();
+  const result: FetchResult = { added: 0, errors: 0, perSource: [] };
+  broadcast({ type: 'refresh-start', sources: 1 });
+  const { added, error } = await fetchIntoStore(source, settings.maxPerFeed);
+  if (error) result.errors++;
+  result.added = added;
+  result.perSource.push({ sourceId: source.id, name: source.name, added, error });
+  store.flush();
+  broadcast({
+    type: 'refresh-progress',
+    sourceName: source.name,
+    added,
+    error,
+    done: 1,
+    total: 1,
+  });
+  broadcast({ type: 'refresh-done', added: result.added, errors: result.errors });
+  emitStateChanged();
   void postRefreshAi();
   return result;
 }
@@ -540,6 +581,8 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.fetchFeeds, () => refreshFeeds());
+
+  ipcMain.handle(IPC.refreshSource, (_e, id: string) => refreshSingleSource(id));
 
   ipcMain.handle(IPC.summarizeArticle, (_e, id: string, force?: boolean) => summarizeArticle(id, Boolean(force)));
 

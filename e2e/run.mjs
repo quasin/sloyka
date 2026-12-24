@@ -67,12 +67,16 @@ function atomFeed() {
 // Local feed server
 // ---------------------------------------------------------------------------
 
+const feedHits = { '/feed-a.xml': 0, '/feed-b.xml': 0 };
+
 const feedServer = http.createServer((req, res) => {
   const url = req.url ?? '/';
   if (url === '/feed-a.xml') {
+    feedHits['/feed-a.xml']++;
     res.writeHead(200, { 'Content-Type': 'application/rss+xml' });
     res.end(rssFeed());
   } else if (url === '/feed-b.xml') {
+    feedHits['/feed-b.xml']++;
     res.writeHead(200, { 'Content-Type': 'application/atom+xml' });
     res.end(atomFeed());
   } else {
@@ -465,6 +469,36 @@ try {
   await page.locator('.source-row', { hasText: 'Local Atom Feed' }).locator('.switch').click();
   await page.waitForFunction(() => document.querySelectorAll('.source-row.disabled').length === 0);
   step('source enable/disable toggle');
+
+  // 12b. Click a channel name to filter the list; click its icon to refresh just that feed.
+  const atomRow = page.locator('.source-row', { hasText: 'Local Atom Feed' });
+  await atomRow.locator('.source-info').click();
+  await page.waitForFunction(() => document.querySelectorAll('.article-list .card').length === 2, null, {
+    timeout: 5000,
+  });
+  assert.equal(await page.locator('#view-title').textContent(), 'Local Atom Feed');
+  assert.equal(await atomRow.locator('.source-info').getAttribute('title'), 'Showing only this channel — click to show all');
+  await shot(page, '07-channel-filter');
+  step('clicking a channel name filters to its stories only');
+
+  const hitsA = feedHits['/feed-a.xml'];
+  const hitsB = feedHits['/feed-b.xml'];
+  await atomRow.locator('.source-dot').click();
+  await waitFor(() => feedHits['/feed-b.xml'] > hitsB, 10_000, 'single-source refresh request');
+  await page.waitForFunction(() => document.querySelectorAll('.article-list .card').length === 2, null, {
+    timeout: 10_000,
+  });
+  assert.equal(feedHits['/feed-a.xml'], hitsA, 'refreshing one channel must not fetch the others');
+  // The filtered list still shows the same channel's stories after the refresh.
+  assert.equal(await page.locator('#view-title').textContent(), 'Local Atom Feed');
+  step('clicking a channel icon refreshes only that feed from the network');
+
+  await atomRow.locator('.source-info').click();
+  await page.waitForFunction(() => document.querySelectorAll('.article-list .card').length === 5, null, {
+    timeout: 5000,
+  });
+  assert.equal(await page.locator('#view-title').textContent(), 'All Articles');
+  step('clicking the active channel name again clears the filter');
 
   // 13. Re-summarize button works on an idle story.
   await page.locator('.article-list .card', { hasText: 'TypeScript 6 release notes' }).first().click();

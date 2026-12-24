@@ -50,6 +50,9 @@ const MESSAGES = {
   'sources.enabledTitle': { en: 'Enabled — click to pause', ru: 'Включён — нажмите, чтобы отключить' },
   'sources.disabledTitle': { en: 'Disabled — click to enable', ru: 'Отключён — нажмите, чтобы включить' },
   'sources.removeTitle': { en: 'Remove source', ru: 'Удалить источник' },
+  'sources.refreshTitle': { en: 'Refresh this feed', ru: 'Обновить эту ленту' },
+  'sources.filterTitle': { en: 'Show only this channel', ru: 'Показать только этот канал' },
+  'sources.filterClearTitle': { en: 'Showing only this channel — click to show all', ru: 'Показан только этот канал — нажмите, чтобы показать все' },
 
   'mode.local': { en: 'Local mode · add a key', ru: 'Локальный режим · нужен ключ' },
   'mode.refreshing': { en: 'Refreshing feeds…', ru: 'Обновляем ленты…' },

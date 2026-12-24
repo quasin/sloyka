@@ -282,6 +282,10 @@ textarea {
   opacity: 0.45;
 }
 
+.source-row.active {
+  background: rgba(240, 168, 60, 0.14);
+}
+
 .source-dot {
   flex: 0 0 26px;
   width: 26px;
@@ -293,11 +297,51 @@ textarea {
   font-weight: 700;
   color: #1a1208;
   background: linear-gradient(135deg, var(--accent-bright), var(--accent-dim));
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  transition: filter 0.15s, transform 0.15s;
+}
+
+.source-dot:hover {
+  filter: brightness(1.12);
+}
+
+.source-dot:active {
+  transform: scale(0.94);
+}
+
+.source-dot.busy {
+  animation: source-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes source-pulse {
+  0%,
+  100% {
+    filter: brightness(1);
+    box-shadow: 0 0 0 0 rgba(240, 168, 60, 0.45);
+  }
+  50% {
+    filter: brightness(1.25);
+    box-shadow: 0 0 0 4px rgba(240, 168, 60, 0);
+  }
 }
 
 .source-info {
   min-width: 0;
   flex: 1;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.source-info:hover .source-name {
+  color: var(--accent-bright);
 }
 
 .source-name {

@@ -10,6 +10,7 @@ const api: SloykaApi = {
   toggleSource: (id, enabled) => ipcRenderer.invoke(IPC.toggleSource, id, enabled),
   importOpml: () => ipcRenderer.invoke(IPC.pickOpml),
   fetchFeeds: () => ipcRenderer.invoke(IPC.fetchFeeds),
+  refreshSource: (id) => ipcRenderer.invoke(IPC.refreshSource, id),
   summarizeArticle: (id, force) => ipcRenderer.invoke(IPC.summarizeArticle, id, force),
   rankArticles: () => ipcRenderer.invoke(IPC.rankArticles),
   generateDigest: () => ipcRenderer.invoke(IPC.generateDigest),

@@ -103,6 +103,8 @@ let selectedId: string | null = null;
 let previousSelectedId: string | null = null;
 let search = '';
 let unreadOnly = false;
+let sourceFilter: string | null = null;
+const sourceRefreshing = new Set<string>();
 let refreshing = false;
 let refreshProgress: { done: number; total: number; sourceName: string } | null = null;
 let aiProgress: { pending: number; done: number; total: number } | null = null;
@@ -345,13 +347,15 @@ function renderSources(): void {
       } else {
         meta = `${storiesLabel(lang, count)} · ${t(lang, 'sources.notFetched')}`;
       }
+      const active = sourceFilter === src.id;
+      const busy = sourceRefreshing.has(src.id);
       return `
-      <div class="source-row ${src.enabled ? '' : 'disabled'}">
-        <div class="source-dot">${esc(initial)}</div>
-        <div class="source-info">
+      <div class="source-row ${src.enabled ? '' : 'disabled'} ${active ? 'active' : ''}">
+        <button class="source-dot ${busy ? 'busy' : ''}" data-action="refresh-source" data-id="${esc(src.id)}" title="${esc(t(lang, 'sources.refreshTitle'))}" aria-label="${esc(t(lang, 'sources.refreshTitle'))}">${esc(initial)}</button>
+        <button class="source-info" data-action="filter-source" data-id="${esc(src.id)}" title="${esc(active ? t(lang, 'sources.filterClearTitle') : t(lang, 'sources.filterTitle'))}">
           <div class="source-name" title="${esc(src.url)}">${esc(src.name)}</div>
           <div class="source-meta ${metaClass}" title="${src.lastError ? esc(src.lastError) : esc(src.url)}">${esc(meta)}</div>
-        </div>
+        </button>
         <div class="source-actions">
           <button class="switch ${src.enabled ? 'on' : ''}" data-action="toggle-source" data-id="${esc(src.id)}" title="${esc(src.enabled ? t(lang, 'sources.enabledTitle') : t(lang, 'sources.disabledTitle'))}"></button>
           <button class="source-remove" data-action="remove-source" data-id="${esc(src.id)}" title="${esc(t(lang, 'sources.removeTitle'))}">
@@ -412,6 +416,21 @@ function renderSidebar(): void {
 
 function viewMeta(): { title: string; sub: string } {
   const lang = currentLang();
+  if (sourceFilter && view !== 'digest') {
+    const src = state.sources.find((s) => s.id === sourceFilter);
+    if (src) {
+      const count = state.articles.filter((a) => a.sourceId === src.id).length;
+      const updated = src.lastFetchedAt
+        ? t(lang, 'updated.at', { time: timeAgo(src.lastFetchedAt) })
+        : t(lang, 'updated.never');
+      return {
+        title: src.name,
+        sub: src.lastError
+          ? `${storiesLabel(lang, count)} · ${t(lang, 'sources.errorPrefix', { message: truncate(src.lastError, 60) })}`
+          : `${storiesLabel(lang, count)} · ${updated}`,
+      };
+    }
+  }
   const unread = state.articles.filter((a) => !a.read).length;
   const latestFetch = Math.max(0, ...state.sources.map((s) => s.lastFetchedAt ?? 0));
   const updated = latestFetch
@@ -538,6 +557,7 @@ function matchesSearch(article: Article, q: string): boolean {
 
 function visibleArticles(): Article[] {
   let list = [...state.articles];
+  if (sourceFilter) list = list.filter((a) => a.sourceId === sourceFilter);
   if (view === 'starred') list = list.filter((a) => a.starred);
   if (unreadOnly) list = list.filter((a) => !a.read);
   const q = search.trim().toLowerCase();
@@ -1170,6 +1190,32 @@ async function refreshNow(): Promise<void> {
   }
 }
 
+async function refreshSourceNow(id: string): Promise<void> {
+  if (sourceRefreshing.has(id)) return;
+  sourceRefreshing.add(id);
+  renderSources();
+  try {
+    await api.refreshSource(id);
+  } catch (err) {
+    showToast('error', cleanError(err));
+  } finally {
+    sourceRefreshing.delete(id);
+    renderSources();
+  }
+}
+
+function toggleSourceFilter(id: string): void {
+  if (!state.sources.some((s) => s.id === id)) return;
+  if (sourceFilter === id) {
+    sourceFilter = null;
+  } else {
+    sourceFilter = id;
+    view = 'all';
+    closeDetailSilently();
+  }
+  renderAll();
+}
+
 async function selectArticle(id: string): Promise<void> {
   const article = state.articles.find((a) => a.id === id);
   if (!article) return;
@@ -1410,6 +1456,9 @@ async function reloadState(): Promise<void> {
   reloading = true;
   try {
     state = await api.getState();
+    if (sourceFilter && !state.sources.some((s) => s.id === sourceFilter)) {
+      sourceFilter = null;
+    }
     if (!state.digests.some((d) => d.id === selectedDigestId)) {
       selectedDigestId = state.digests[0]?.id ?? null;
     }
@@ -1504,13 +1553,20 @@ function handleAction(action: string, el: HTMLElement, event: Event): void {
   switch (action) {
     case 'nav': {
       const next = el.dataset.view as View | undefined;
-      if (next && next !== view) {
+      if (next && (next !== view || sourceFilter !== null)) {
         view = next;
+        sourceFilter = null;
         closeDetailSilently();
         renderAll();
       }
       break;
     }
+    case 'filter-source':
+      toggleSourceFilter(id);
+      break;
+    case 'refresh-source':
+      void refreshSourceNow(id);
+      break;
     case 'sort': {
       const next = el.dataset.sort as SortMode | undefined;
       if (next) {
@@ -1591,6 +1647,8 @@ function handleAction(action: string, el: HTMLElement, event: Event): void {
       searchEl.value = '';
       unreadOnly = false;
       unreadOnlyEl.checked = false;
+      sourceFilter = null;
+      renderSidebar();
       renderTopbar();
       renderList();
       break;

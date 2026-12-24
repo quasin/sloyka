@@ -8,10 +8,12 @@ import {
   localDigest,
   rankArticlesWithAi,
   testDeepSeekConnection,
+  translateArticleWithAi,
 } from './ai';
 import { DeepSeekError } from './deepseek';
 import { fetchFeed, parseOpml } from './feeds';
 import { articleIdFor, serializeState, Store } from './store';
+import { resolveUiLanguage, t, type UiLang } from '../shared/i18n';
 import {
   IPC,
   type AppEvent,
@@ -35,6 +37,7 @@ let digesting = false;
 let refreshTimer: NodeJS.Timeout | null = null;
 
 const summarizeInFlight = new Map<string, Promise<Article>>();
+const translationInFlight = new Map<string, Promise<void>>();
 const aiPending = new Set<string>();
 let aiBatchTotal = 0;
 let aiBatchDone = 0;
@@ -53,12 +56,18 @@ function toast(kind: 'info' | 'success' | 'error', message: string): void {
   broadcast({ type: 'toast', kind, message });
 }
 
+function uiLang(): UiLang {
+  return resolveUiLanguage(store.state.settings.uiLanguage, app.getLocale());
+}
+
 function effectiveSettings(): Settings {
   const s = store.state.settings;
   return {
     ...s,
     deepseekApiKey: s.deepseekApiKey || process.env.DEEPSEEK_API_KEY || '',
     baseUrl: process.env.SLOYKA_DEEPSEEK_BASE_URL || s.baseUrl,
+    // Russian interface means Russian AI output and Russian article translations.
+    language: uiLang() === 'ru' ? 'ru' : s.language,
   };
 }
 
@@ -112,7 +121,7 @@ async function doRefreshFeeds(): Promise<FetchResult> {
   const sources = store.state.sources.filter((s) => s.enabled);
   const result: FetchResult = { added: 0, errors: 0, perSource: [] };
   if (sources.length === 0) {
-    toast('info', 'No enabled sources. Add a source in the sidebar to start.');
+    toast('info', t(uiLang(), 'main.noEnabledSources'));
     return result;
   }
 
@@ -186,6 +195,10 @@ async function postRefreshAi(): Promise<void> {
     }
   }
 
+  if (hasKey && uiLang() === 'ru') {
+    translateRecentMissing(12);
+  }
+
   if (hasKey && !ranking) {
     const unranked = [...store.state.articles]
       .filter((a) => typeof a.relevance !== 'number')
@@ -216,6 +229,7 @@ function scheduleSummarize(id: string, force: boolean): Promise<Article> {
     if (pending) emitArticle(pending);
 
     const settings = effectiveSettings();
+    if (settings.deepseekApiKey && uiLang() === 'ru') void ensureTranslation(id);
     let patch: Partial<Article>;
     try {
       if (!settings.deepseekApiKey) {
@@ -223,7 +237,12 @@ function scheduleSummarize(id: string, force: boolean): Promise<Article> {
       } else {
         try {
           const analysis = await analyzeArticleWithAi(article, settings);
-          patch = { ...analysis, aiStatus: 'done', aiError: undefined };
+          patch = {
+            ...analysis,
+            aiStatus: 'done',
+            aiError: undefined,
+            summaryLang: settings.language === 'ru' ? 'ru' : 'auto',
+          };
         } catch (err) {
           const message = (err as Error).message || 'AI request failed';
           patch = {
@@ -259,6 +278,63 @@ function scheduleSummarize(id: string, force: boolean): Promise<Article> {
   return task;
 }
 
+function ensureTranslation(id: string): Promise<void> {
+  const existing = translationInFlight.get(id);
+  if (existing) return existing;
+  const settings = effectiveSettings();
+  const article = store.getArticle(id);
+  if (!article || !settings.deepseekApiKey || uiLang() !== 'ru') return Promise.resolve();
+  if (article.translationStatus === 'done' && article.ruTitle) return Promise.resolve();
+
+  const task = (async () => {
+    const pending = store.patchArticle(id, { translationStatus: 'pending', translationError: undefined });
+    if (pending) emitArticle(pending);
+    try {
+      const result = await translateArticleWithAi(article, settings);
+      const updated = store.patchArticle(id, {
+        ruTitle: result.title,
+        ruContent: result.content,
+        translationStatus: 'done',
+        translationError: undefined,
+      });
+      if (updated) emitArticle(updated);
+    } catch (err) {
+      const failed = store.patchArticle(id, {
+        translationStatus: 'error',
+        translationError: (err as Error).message || 'Translation failed',
+      });
+      if (failed) emitArticle(failed);
+    }
+    store.scheduleSave();
+  })();
+
+  translationInFlight.set(id, task);
+  void task.finally(() => translationInFlight.delete(id));
+  return task;
+}
+
+/** Re-run AI summaries in Russian for stories whose existing summary was produced with another language rule. */
+function refreshRussianSummaries(limit = 12): void {
+  const settings = effectiveSettings();
+  if (uiLang() !== 'ru' || !settings.deepseekApiKey) return;
+  const candidates = [...store.state.articles]
+    .sort((a, b) => b.publishedAt - a.publishedAt)
+    .filter((a) => a.aiStatus === 'done' && a.summaryLang !== 'ru')
+    .slice(0, limit);
+  for (const art of candidates) scheduleSummarize(art.id, true);
+}
+
+/** Queue Russian translations for the newest articles that do not have one yet. */
+function translateRecentMissing(limit = 12): void {
+  const settings = effectiveSettings();
+  if (uiLang() !== 'ru' || !settings.deepseekApiKey) return;
+  const candidates = [...store.state.articles]
+    .sort((a, b) => b.publishedAt - a.publishedAt)
+    .filter((a) => a.translationStatus !== 'pending' && !(a.translationStatus === 'done' && a.ruTitle))
+    .slice(0, limit);
+  for (const art of candidates) void ensureTranslation(art.id);
+}
+
 async function summarizeArticle(id: string, force: boolean): Promise<Article> {
   const article = requireArticle(id);
   if (!force && article.aiStatus === 'done') return article;
@@ -267,7 +343,7 @@ async function summarizeArticle(id: string, force: boolean): Promise<Article> {
 
 async function rankArticles(ids: string[], onlyUnranked: boolean): Promise<{ updated: number }> {
   const settings = effectiveSettings();
-  if (!settings.deepseekApiKey) throw new Error('Add a DeepSeek API key in Settings to rank articles with AI');
+  if (!settings.deepseekApiKey) throw new Error(t(uiLang(), 'main.rankNoKey'));
   const targets = ids
     .map((id) => store.getArticle(id))
     .filter((a): a is Article => !!a)
@@ -296,9 +372,9 @@ async function rankArticles(ids: string[], onlyUnranked: boolean): Promise<{ upd
 }
 
 async function generateDigest(): Promise<Digest> {
-  if (digesting) throw new Error('A digest is already being generated');
+  if (digesting) throw new Error(t(uiLang(), 'main.digestBusy'));
   const articles = [...store.state.articles];
-  if (articles.length === 0) throw new Error('No articles yet — refresh your feeds first');
+  if (articles.length === 0) throw new Error(t(uiLang(), 'main.noArticlesForDigest'));
   const settings = effectiveSettings();
   const ranked = articles
     .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0) || b.publishedAt - a.publishedAt)
@@ -367,6 +443,12 @@ function registerIpc(): void {
     if (store.state.settings.refreshMinutes !== before) restartScheduler();
     store.flush();
     emitStateChanged();
+    // Switching to (or saving with) the Russian interface: translate recent stories when a key exists.
+    const settings = effectiveSettings();
+    if (uiLang() === 'ru' && settings.deepseekApiKey) {
+      translateRecentMissing(15);
+      refreshRussianSummaries(12);
+    }
     return serialize();
   });
 
@@ -382,7 +464,9 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.addSource, async (_e, input: SourceInput): Promise<Source> => {
-    if (!input || typeof input.url !== 'string' || !input.url.trim()) throw new Error('Feed URL is required');
+    if (!input || typeof input.url !== 'string' || !input.url.trim()) {
+      throw new Error(t(uiLang(), 'addSource.urlRequired'));
+    }
     const source = store.addSource(input);
     try {
       const feed = await fetchFeed(source.url, { maxItems: 1, timeoutMs: 15000 });
@@ -392,14 +476,14 @@ function registerIpc(): void {
       fresh.lastError = undefined;
       store.flush();
       emitStateChanged();
-      toast('success', `Added ${fresh.name}`);
+      toast('success', t(uiLang(), 'main.sourceAdded', { name: fresh.name }));
       return fresh;
     } catch (err) {
       store.removeSource(source.id);
       store.flush();
       const message = (err as Error).message;
       emitStateChanged();
-      throw new Error(`Could not add feed: ${message}`);
+      throw new Error(t(uiLang(), 'main.addSourceFailed', { error: message }));
     }
   });
 
@@ -438,7 +522,11 @@ function registerIpc(): void {
     }
     store.flush();
     emitStateChanged();
-    toast(imported ? 'success' : 'info', imported ? `Imported ${imported} feeds` : 'No new feeds found in OPML');
+    const lang = uiLang();
+    toast(
+      imported ? 'success' : 'info',
+      imported ? t(lang, 'main.opmlImported', { count: imported }) : t(lang, 'main.opmlNone'),
+    );
     return { imported };
   });
 
@@ -452,8 +540,8 @@ function registerIpc(): void {
       .slice(0, 50)
       .map((a) => a.id);
     const res = await rankArticles(ids, false);
-    if (res.updated === 0) throw new Error('DeepSeek did not return any scores');
-    toast('success', `Ranked ${res.updated} articles for your interests`);
+    if (res.updated === 0) throw new Error(t(uiLang(), 'main.rankNoScores'));
+    toast('success', t(uiLang(), 'main.ranked', { count: res.updated }));
     return res;
   });
 

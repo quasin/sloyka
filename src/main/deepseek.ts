@@ -1,3 +1,5 @@
+import { t, type UiLang } from '../shared/i18n';
+
 export interface DeepSeekConfig {
   apiKey: string;
   baseUrl: string;
@@ -13,6 +15,7 @@ export interface ChatRequest extends DeepSeekConfig {
   timeoutMs?: number;
   retries?: number;
   fetchImpl?: typeof fetch;
+  lang?: UiLang;
 }
 
 export class DeepSeekError extends Error {
@@ -37,33 +40,33 @@ interface ChatCompletionResponse {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function errorMessageForStatus(status: number, detail: string): string {
-  const suffix = detail ? `: ${detail}` : '';
+export function errorMessageForStatus(status: number, detail: string, lang: UiLang = 'en'): string {
   switch (status) {
     case 400:
-      return `DeepSeek rejected the request (400)${suffix}`;
+      return t(lang, 'err.400', { detail });
     case 401:
-      return 'DeepSeek API key is invalid or missing (401)';
+      return t(lang, 'err.401');
     case 402:
-      return 'DeepSeek account has insufficient balance (402)';
+      return t(lang, 'err.402');
     case 422:
-      return `DeepSeek could not process the parameters (422)${suffix}`;
+      return t(lang, 'err.422', { detail });
     case 429:
-      return 'DeepSeek rate limit reached (429) — try again shortly';
+      return t(lang, 'err.429');
     case 500:
     case 502:
     case 503:
     case 504:
-      return `DeepSeek is temporarily unavailable (${status})`;
+      return t(lang, 'err.5xx', { status });
     default:
-      return `DeepSeek request failed (${status})${suffix}`;
+      return t(lang, 'err.other', { status, detail });
   }
 }
 
 /** Call DeepSeek's OpenAI-compatible chat completions endpoint and return the message text. */
 export async function deepseekChat(req: ChatRequest): Promise<string> {
-  if (!req.apiKey) throw new DeepSeekError('No DeepSeek API key configured');
-  if (!req.model) throw new DeepSeekError('No DeepSeek model configured');
+  const lang: UiLang = req.lang ?? 'en';
+  if (!req.apiKey) throw new DeepSeekError(t(lang, 'err.noKey'));
+  if (!req.model) throw new DeepSeekError(t(lang, 'err.noModel'));
 
   const doFetch = req.fetchImpl ?? fetch;
   const maxAttempts = 1 + Math.max(0, req.retries ?? 2);
@@ -96,8 +99,8 @@ export async function deepseekChat(req: ChatRequest): Promise<string> {
       const e = err as Error;
       const msg =
         e.name === 'TimeoutError' || e.name === 'AbortError'
-          ? 'DeepSeek request timed out'
-          : `Network error calling DeepSeek: ${e.message}`;
+          ? t(lang, 'err.timeout')
+          : t(lang, 'err.network', { message: e.message });
       lastError = new DeepSeekError(msg);
       if (attempt < maxAttempts) {
         await sleep(500 * attempt);
@@ -116,7 +119,7 @@ export async function deepseekChat(req: ChatRequest): Promise<string> {
         detail = raw.slice(0, 200);
       }
       const retryable = res.status === 429 || res.status >= 500;
-      lastError = new DeepSeekError(errorMessageForStatus(res.status, detail), res.status);
+      lastError = new DeepSeekError(errorMessageForStatus(res.status, detail, lang), res.status);
       if (retryable && attempt < maxAttempts) {
         const retryAfter = Number(res.headers.get('retry-after'));
         await sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 5000) : 1000 * attempt);
@@ -129,19 +132,19 @@ export async function deepseekChat(req: ChatRequest): Promise<string> {
     try {
       data = JSON.parse(raw) as ChatCompletionResponse;
     } catch {
-      throw new DeepSeekError('DeepSeek returned a non-JSON response');
+      throw new DeepSeekError(t(lang, 'err.badJson'));
     }
     const content = data.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) {
-      throw new DeepSeekError('DeepSeek returned an empty response');
+      throw new DeepSeekError(t(lang, 'err.empty'));
     }
     return content;
   }
-  throw lastError ?? new DeepSeekError('DeepSeek request failed');
+  throw lastError ?? new DeepSeekError(t(lang, 'err.requestFailed'));
 }
 
 /** Parse JSON from a model response, tolerating markdown fences and leading/trailing prose. */
-export function parseJsonLoose<T = unknown>(text: string): T {
+export function parseJsonLoose<T = unknown>(text: string, lang: UiLang = 'en'): T {
   let cleaned = (text ?? '').trim();
   const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fence) cleaned = fence[1].trim();
@@ -159,5 +162,5 @@ export function parseJsonLoose<T = unknown>(text: string): T {
       /* fall through */
     }
   }
-  throw new DeepSeekError('Could not parse JSON from DeepSeek response');
+  throw new DeepSeekError(t(lang, 'err.unparseable'));
 }

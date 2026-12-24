@@ -7,6 +7,7 @@ import type {
   Sentiment,
   Settings,
 } from '../shared/types';
+import { t, type UiLang } from '../shared/i18n';
 import { deepseekChat, parseJsonLoose, type ChatRequest } from './deepseek';
 
 export interface ArticleAnalysis {
@@ -30,9 +31,23 @@ export interface AiDeps {
   fetchImpl?: typeof fetch;
 }
 
+export interface TranslationResult {
+  title: string;
+  content: string;
+}
+
+function aiLang(settings: Settings): UiLang {
+  return settings.language === 'ru' ? 'ru' : 'en';
+}
+
 function languageRule(settings: Settings, mode: 'article' | 'digest'): string {
   if (settings.language === 'en') return 'Write all natural-language fields in English.';
-  if (settings.language === 'ru') return 'Write all natural-language fields in Russian (русский язык).';
+  if (settings.language === 'ru') {
+    return (
+      'Write all natural-language fields in Russian (русский язык). ' +
+      'If the source material is in another language, translate its meaning accurately into Russian.'
+    );
+  }
   return mode === 'article'
     ? "Write natural-language fields in the same language as the article's title."
     : 'Write natural-language fields in the dominant language of the provided articles.';
@@ -171,9 +186,10 @@ export async function analyzeArticleWithAi(
     maxTokens: 900,
     json: true,
     fetchImpl: deps.fetchImpl,
+    lang: aiLang(settings),
   };
   const text = await deepseekChat(req);
-  const parsed = parseJsonLoose<Record<string, unknown>>(text);
+  const parsed = parseJsonLoose<Record<string, unknown>>(text, aiLang(settings));
   return normalizeAnalysis(parsed, { ...fallback, aiModel: settings.model });
 }
 
@@ -212,9 +228,10 @@ export function localAnalyze(article: Article, settings: Settings): ArticleAnaly
     .map((x) => truncate(x.s, 200));
   const tags = [...new Set([...extractKeywords(article.title + ' ' + body, 5)])];
 
+  const lang = aiLang(settings);
   const why = matched.length
-    ? `Matched with your interests: ${[...new Set(matched)].slice(0, 4).join(', ')}.`
-    : `Recent story from ${article.sourceName}.`;
+    ? t(lang, 'local.whyMatched', { topics: [...new Set(matched)].slice(0, 4).join(', ') })
+    : t(lang, 'local.whySource', { source: article.sourceName });
 
   return {
     summary,
@@ -271,9 +288,10 @@ export async function rankArticlesWithAi(
     maxTokens: 1800,
     json: true,
     fetchImpl: deps.fetchImpl,
+    lang: aiLang(settings),
   };
   const text = await deepseekChat(req);
-  const parsed = parseJsonLoose<{ scores?: unknown }>(text);
+  const parsed = parseJsonLoose<{ scores?: unknown }>(text, aiLang(settings));
   const scores = Array.isArray(parsed.scores) ? parsed.scores : [];
   const validIds = new Set(articles.map((a) => a.id));
   for (const item of scores) {
@@ -342,9 +360,10 @@ export async function generateDigestWithAi(
     maxTokens: 2400,
     json: true,
     fetchImpl: deps.fetchImpl,
+    lang: aiLang(settings),
   };
   const text = await deepseekChat(req);
-  const parsed = parseJsonLoose<Record<string, unknown>>(text);
+  const parsed = parseJsonLoose<Record<string, unknown>>(text, aiLang(settings));
   const validIds = new Set(articles.map((a) => a.id));
   const sections: DigestSection[] = [];
   for (const sec of Array.isArray(parsed.sections) ? parsed.sections : []) {
@@ -364,7 +383,7 @@ export async function generateDigestWithAi(
     if (heading && items.length) sections.push({ heading, items });
   }
   const usedIds = [...new Set(sections.flatMap((s) => s.items.flatMap((i) => i.articleIds)))];
-  if (sections.length === 0) throw new Error('AI returned an empty digest');
+  if (sections.length === 0) throw new Error(t(aiLang(settings), 'main.emptyDigest'));
   return {
     id: 'dig_' + now.toString(36) + Math.random().toString(36).slice(2, 6),
     createdAt: now,
@@ -401,18 +420,72 @@ export function localDigest(articles: Article[], settings: Settings, now = Date.
     }),
   }));
   const usedIds = top.map((a) => a.id);
+  const lang = aiLang(settings);
+  const date = new Date(now).toISOString().slice(0, 10);
   return {
     id: 'dig_' + now.toString(36) + Math.random().toString(36).slice(2, 6),
     createdAt: now,
-    title: `News digest — ${new Date(now).toISOString().slice(0, 10)}`,
-    intro: `Local digest of ${top.length} stories across ${groups.size} topics. Add a DeepSeek API key in Settings for an AI-written briefing.`,
+    title: t(lang, 'digest.localTitle', { date }),
+    intro: t(lang, 'digest.localIntro', { count: top.length, topics: groups.size }),
     sections,
     articleIds: usedIds,
     model: 'local-extractive',
   };
 }
 
-export async function testDeepSeekConnection(settings: Settings, deps: AiDeps = {}): Promise<ConnectionResult> {
+const TRANSLATE_SYSTEM =
+  'You are Sloyka, a precise news translator. You translate news articles into Russian without adding commentary. ' +
+  'Reply with a single valid JSON object and nothing else.';
+
+export function buildTranslatePrompt(article: Article): string {
+  return [
+    'Translate the following news article into Russian (русский язык).',
+    'Keep all facts, names, numbers and quotes accurate. Preserve paragraph breaks as \\n. Do not add commentary, summaries or opinions.',
+    'If the text is already Russian, return it unchanged.',
+    'Return ONLY JSON: {"title": "<translated title>", "content": "<translated article text>"}',
+    '',
+    'ORIGINAL TITLE:',
+    truncate(article.title, 300),
+    '',
+    'ORIGINAL TEXT:',
+    truncate(article.content || article.title, 3500),
+  ].join('\n');
+}
+
+/** Translate an article's title and text into Russian with DeepSeek. */
+export async function translateArticleWithAi(
+  article: Article,
+  settings: Settings,
+  deps: AiDeps = {},
+): Promise<TranslationResult> {
+  const lang = aiLang(settings);
+  const req: ChatRequest = {
+    apiKey: settings.deepseekApiKey,
+    baseUrl: settings.baseUrl,
+    model: settings.model,
+    system: TRANSLATE_SYSTEM,
+    user: buildTranslatePrompt(article),
+    temperature: 0.1,
+    maxTokens: 2200,
+    json: true,
+    fetchImpl: deps.fetchImpl,
+    lang,
+  };
+  const text = await deepseekChat(req);
+  const parsed = parseJsonLoose<Record<string, unknown>>(text, lang);
+  const title = typeof parsed.title === 'string' ? parsed.title.replace(/\s+/g, ' ').trim() : '';
+  let content = typeof parsed.content === 'string' ? parsed.content.trim() : '';
+  if (!title) throw new Error(t(lang, 'err.translateEmpty'));
+  if (!content) content = title;
+  if (content.length > 6000) content = content.slice(0, 6000).trimEnd() + '…';
+  return { title: title.slice(0, 400), content };
+}
+
+export async function testDeepSeekConnection(
+  settings: Settings,
+  deps: AiDeps = {},
+  lang: UiLang = aiLang(settings),
+): Promise<ConnectionResult> {
   const started = Date.now();
   try {
     const text = await deepseekChat({
@@ -427,14 +500,15 @@ export async function testDeepSeekConnection(settings: Settings, deps: AiDeps = 
       timeoutMs: 20000,
       retries: 0,
       fetchImpl: deps.fetchImpl,
+      lang,
     });
     const ok = /pong/i.test(text);
     return {
       ok,
       model: settings.model,
       message: ok
-        ? `Connected to ${settings.model} in ${Date.now() - started} ms`
-        : `Unexpected reply from ${settings.model}: ${truncate(text, 80)}`,
+        ? t(lang, 'conn.connected', { model: settings.model, ms: Date.now() - started })
+        : t(lang, 'conn.unexpected', { model: settings.model, text: truncate(text, 80) }),
     };
   } catch (err) {
     return { ok: false, message: (err as Error).message };

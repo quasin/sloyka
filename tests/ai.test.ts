@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {
   analyzeArticleWithAi,
   buildAnalyzePrompt,
+  buildTranslatePrompt,
   generateDigestWithAi,
   localAnalyze,
   localDigest,
   normalizeAnalysis,
   rankArticlesWithAi,
   testDeepSeekConnection,
+  translateArticleWithAi,
 } from '../src/main/ai';
 import { chatEndpoint, deepseekChat, parseJsonLoose } from '../src/main/deepseek';
 import { articleIdFor } from '../src/main/store';
@@ -21,6 +23,7 @@ const settings: Settings = {
   baseUrl: 'https://api.deepseek.com',
   interests: 'Artificial intelligence, TypeScript, startups',
   language: 'en',
+  uiLanguage: 'en',
   refreshMinutes: 30,
   maxPerFeed: 25,
   autoSummarize: true,
@@ -297,4 +300,73 @@ test('testDeepSeekConnection reports success and failures', async () => {
 
   const noKey = await testDeepSeekConnection({ ...settings, deepseekApiKey: '' });
   assert.equal(noKey.ok, false);
+});
+
+
+// ---------------------------------------------------------------------------
+// Russian interface / translation
+// ---------------------------------------------------------------------------
+
+test('buildTranslatePrompt asks for Russian JSON translation of title and text', () => {
+  const article = makeArticle(20, { title: 'AI startup raises funds', content: 'Line one.\nLine two.' });
+  const prompt = buildTranslatePrompt(article);
+  assert.match(prompt, /Translate the following news article into Russian/);
+  assert.match(prompt, /ORIGINAL TITLE:\nAI startup raises funds/);
+  assert.match(prompt, /ORIGINAL TEXT:\nLine one\. Line two\./);
+  assert.match(prompt, /"title"/);
+  assert.match(prompt, /"content"/);
+});
+
+test('translateArticleWithAi returns translated title and content', async () => {
+  const article = makeArticle(21, { title: 'AI startup raises funds', content: 'Body text here.' });
+  const { impl, calls } = captureFetch(() =>
+    completion(JSON.stringify({ title: 'AI-стартап привлёк инвестиции', content: 'Текст статьи.' })),
+  );
+  const ruSettings = { ...settings, language: 'ru' as const };
+  const result = await translateArticleWithAi(article, ruSettings, { fetchImpl: impl });
+  assert.deepEqual(result, { title: 'AI-стартап привлёк инвестиции', content: 'Текст статьи.' });
+  assert.equal(calls[0].body.response_format !== undefined, true);
+  assert.match((calls[0].body.messages as { content: string }[])[1].content, /ORIGINAL TITLE:/);
+  assert.equal(calls[0].headers.Authorization, 'Bearer sk-test-key');
+});
+
+test('translateArticleWithAi falls back content to title and rejects empty title', async () => {
+  const article = makeArticle(22);
+  const titleOnly = captureFetch(() => completion(JSON.stringify({ title: 'Переведённый заголовок', content: '' })));
+  const res = await translateArticleWithAi(article, { ...settings, language: 'ru' as const }, { fetchImpl: titleOnly.impl });
+  assert.equal(res.content, 'Переведённый заголовок');
+
+  const empty = captureFetch(() => completion(JSON.stringify({ title: '', content: 'x' })));
+  await assert.rejects(
+    translateArticleWithAi(article, { ...settings, language: 'ru' as const }, { fetchImpl: empty.impl }),
+    /AI не вернул перевод заголовка/,
+  );
+});
+
+test('Russian language rule asks the model to translate into Russian', () => {
+  const ruSettings = { ...settings, language: 'ru' as const };
+  const prompt = buildAnalyzePrompt(makeArticle(23), ruSettings);
+  assert.match(prompt, /Write all natural-language fields in Russian/);
+  assert.match(prompt, /translate its meaning accurately into Russian/);
+
+  const local = localAnalyze(makeArticle(24, { title: 'Новая модель DeepSeek для TypeScript' }), ruSettings);
+  assert.match(local.whyItMatters, /Совпало с вашими интересами/);
+  assert.match(local.whyItMatters, /ai|typescript/i);
+
+  const digest = localDigest([makeArticle(25)], { ...ruSettings, deepseekApiKey: '' }, 1000);
+  assert.match(digest.title, /^Дайджест новостей — /);
+  assert.match(digest.intro, /Локальный дайджест/);
+});
+
+test('errors and connection messages are localized for Russian UI', async () => {
+  const unauthorized = captureFetch(() => new Response('{}', { status: 401 }));
+  await assert.rejects(
+    deepseekChat({ ...chatCfg, system: 's', user: 'u', lang: 'ru', fetchImpl: unauthorized.impl }),
+    /API-ключ DeepSeek недействителен или отсутствует \(401\)/,
+  );
+
+  const ok = captureFetch(() => completion('{"pong": true}'));
+  const result = await testDeepSeekConnection({ ...settings, language: 'ru' }, { fetchImpl: ok.impl });
+  assert.equal(result.ok, true);
+  assert.match(result.message, /Подключение к deepseek-chat успешно/);
 });

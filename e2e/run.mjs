@@ -101,6 +101,17 @@ function mockReply(userPrompt) {
   if (/pong/i.test(userPrompt)) {
     return '{"pong": true}';
   }
+  const russianRule = /Write all natural-language fields in Russian/.test(userPrompt);
+  if (/Translate the following news article into Russian/.test(userPrompt)) {
+    const titleMatch = userPrompt.match(/ORIGINAL TITLE:\n(.+)\n/);
+    const textMatch = userPrompt.match(/ORIGINAL TEXT:\n([\s\S]*)$/);
+    const originalTitle = titleMatch ? titleMatch[1].trim() : 'Untitled story';
+    const originalText = textMatch ? textMatch[1].trim() : originalTitle;
+    return JSON.stringify({
+      title: `Перевод: ${originalTitle}`,
+      content: `Переведённый текст: ${originalText}`,
+    });
+  }
   const headlinesMatch = userPrompt.match(/HEADLINES \(JSON\):\n(\[[\s\S]*?\])\n/);
   if (headlinesMatch) {
     const items = JSON.parse(headlinesMatch[1]);
@@ -109,7 +120,7 @@ function mockReply(userPrompt) {
         id: it.id,
         relevance: titlesToScore(it.title),
         tags: it.title.toLowerCase().includes('typescript') ? ['typescript', 'ai'] : ['ai', 'news'],
-        category: 'Technology',
+        category: russianRule ? 'Технологии' : 'Technology',
       })),
     });
   }
@@ -120,23 +131,27 @@ function mockReply(userPrompt) {
     const rest = items.slice(3, 5);
     const sections = [
       {
-        heading: 'Top stories for you',
+        heading: russianRule ? 'Главное для вас' : 'Top stories for you',
         items: top.map((it) => ({
-          title: it.title,
-          summary: `Why it matters: ${it.title} — matched to your interests.`,
+          title: russianRule ? `Обзор: ${it.title}` : it.title,
+          summary: russianRule
+            ? `Почему это важно: ${it.title} — совпадает с вашими интересами.`
+            : `Why it matters: ${it.title} — matched to your interests.`,
           articleIds: [it.id],
         })),
       },
     ];
     if (rest.length) {
       sections.push({
-        heading: 'Also worth reading',
+        heading: russianRule ? 'Ещё стоит прочитать' : 'Also worth reading',
         items: rest.map((it) => ({ title: it.title, summary: it.brief.slice(0, 120), articleIds: [it.id] })),
       });
     }
     return JSON.stringify({
-      title: 'Your daily AI briefing',
-      intro: 'DeepSeek and TypeScript dominated today, with a lighter local story on the side.',
+      title: russianRule ? 'Ваш ежедневный AI-дайджест' : 'Your daily AI briefing',
+      intro: russianRule
+        ? 'DeepSeek и TypeScript стали главными темами дня.'
+        : 'DeepSeek and TypeScript dominated today, with a lighter local story on the side.',
       sections,
     });
   }
@@ -144,17 +159,25 @@ function mockReply(userPrompt) {
   const title = titleMatch ? titleMatch[1].trim() : 'Untitled story';
   const score = titlesToScore(title);
   return JSON.stringify({
-    summary: [
-      `Mock summary one for "${title}".`,
-      'A second concise bullet drawn from the article body.',
-      'A third takeaway to round out the briefing.',
-    ],
-    keyPoints: ['Key fact from the mock model', 'Second key point'],
+    summary: russianRule
+      ? [
+          `Кратко: ${title}.`,
+          'Второй тезис из текста статьи.',
+          'Третий вывод для читателя.',
+        ]
+      : [
+          `Mock summary one for "${title}".`,
+          'A second concise bullet drawn from the article body.',
+          'A third takeaway to round out the briefing.',
+        ],
+    keyPoints: russianRule ? ['Ключевой факт от модели', 'Второй ключевой факт'] : ['Key fact from the mock model', 'Second key point'],
     tags: ['ai', 'typescript', 'mock'],
     relevance: score,
-    whyItMatters: 'This story matches your stated interests in AI and TypeScript.',
+    whyItMatters: russianRule
+      ? 'Эта новость совпадает с вашими интересами в AI и TypeScript.'
+      : 'This story matches your stated interests in AI and TypeScript.',
     sentiment: 'positive',
-    category: 'Technology',
+    category: russianRule ? 'Технологии' : 'Technology',
   });
 }
 
@@ -209,6 +232,7 @@ const seedState = {
     baseUrl: deepseekBase,
     interests: 'AI, TypeScript, startups',
     language: 'en',
+    uiLanguage: 'en',
     refreshMinutes: 30,
     maxPerFeed: 10,
     autoSummarize: true,
@@ -240,6 +264,15 @@ const results = { steps: [], screenshots: [] };
 function step(name, detail = '') {
   results.steps.push({ name, detail });
   console.log(`✓ ${name}${detail ? ' — ' + detail : ''}`);
+}
+
+async function waitFor(predicate, timeoutMs = 15_000, label = 'condition') {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Timed out waiting for ${label}`);
 }
 
 async function shot(page, name) {
@@ -456,7 +489,134 @@ try {
   await page.waitForSelector('.digest-card', { timeout: 5000 });
   step('state persisted across app restart', `${cardsAfterRestart} cards, 1 starred, 1 digest`);
 
-  // 15. Local mode: no API key at all → local extractive summaries + local digest, no DeepSeek calls.
+  // 15. Russian interface: switch via sidebar toggle, news + digests translated into Russian.
+  const callsBeforeRu = deepseekRequests.length;
+  await page.locator('.lang-switch [data-action="set-ui-lang"][data-lang="ru"]').click();
+  await page.waitForFunction(
+    () => document.querySelector('.nav-item[data-view="for-you"] span')?.textContent === 'Для вас',
+    null,
+    { timeout: 8000 },
+  );
+  assert.equal(await page.locator('#view-title').textContent(), 'AI-дайджест');
+  assert.equal(await page.locator('#btn-refresh-label').textContent(), 'Обновить');
+  assert.match(await page.locator('.sidebar-footer').textContent(), /Настройки/);
+  await page.locator('.nav-item[data-view="all"]').click();
+  await page.waitForFunction(
+    () => {
+      const titles = [...document.querySelectorAll('.article-list .card .card-title')].map((el) => el.textContent || '');
+      return titles.length === 5 && titles.every((title) => title.startsWith('Перевод: '));
+    },
+    null,
+    { timeout: 25_000 },
+  );
+  // Existing English summaries are re-written in Russian too.
+  await page.waitForFunction(
+    () => {
+      const snippets = [...document.querySelectorAll('.article-list .card .card-snippet')].map((el) => el.textContent || '');
+      return snippets.length === 5 && snippets.some((text) => text.startsWith('Кратко:'));
+    },
+    null,
+    { timeout: 25_000 },
+  );
+  const translateCalls = deepseekRequests
+    .slice(callsBeforeRu)
+    .filter((r) => /Translate the following news article into Russian/.test(r.body?.messages?.[1]?.content ?? ''));
+  assert.ok(translateCalls.length >= 5, `expected translations for 5 stories, got ${translateCalls.length}`);
+  assert.ok(translateCalls.every((r) => r.auth === 'Bearer sk-e2e-key'), 'translation calls must carry the key');
+  const ruResummaries = deepseekRequests
+    .slice(callsBeforeRu)
+    .filter(
+      (r) =>
+        /Task: summarize/.test(r.body?.messages?.[1]?.content ?? '') &&
+        /Write all natural-language fields in Russian/.test(r.body?.messages?.[1]?.content ?? ''),
+    );
+  assert.ok(ruResummaries.length >= 1, 'expected existing summaries to be regenerated in Russian');
+  await shot(page, '09-russian-list');
+  step('Russian UI: chrome translated, 5 stories translated via DeepSeek', `${translateCalls.length} translation calls`);
+
+  await page.locator('.article-list .card', { hasText: 'Перевод: DeepSeek ships' }).first().click();
+  await page.waitForSelector('#detail:not(.hidden) .detail-title', { timeout: 10_000 });
+  assert.equal(
+    await page.locator('#detail .detail-title').textContent(),
+    'Перевод: DeepSeek ships a faster TypeScript SDK',
+  );
+  assert.match(await page.locator('#detail .detail-orig-title').textContent(), /^DeepSeek ships a faster TypeScript SDK$/);
+  assert.match(await page.locator('#detail .excerpt').first().textContent(), /Переведённый текст:/);
+  assert.match(await page.locator('#detail .ai-panel').textContent(), /AI-сводка/);
+  assert.match(await page.locator('#detail .panel .chip.translation').first().textContent(), /Перевод DeepSeek/);
+  assert.equal(await page.locator('#detail details.original-text summary').textContent(), 'Оригинал');
+  await shot(page, '10-russian-detail');
+
+  const beforeResum = deepseekRequests.length;
+  await page.locator('#detail .detail-actions [data-action="summarize"]').click();
+  await waitFor(
+    () =>
+      deepseekRequests
+        .slice(beforeResum)
+        .some((r) => /ARTICLE[\s\S]*Task: summarize/.test(r.body?.messages?.[1]?.content ?? '')),
+    15_000,
+    'manual re-summarize request',
+  );
+  const resummon = deepseekRequests
+    .slice(beforeResum)
+    .find((r) => /ARTICLE[\s\S]*Task: summarize/.test(r.body?.messages?.[1]?.content ?? ''));
+  assert.ok(resummon, 're-summarize should call the analyze endpoint');
+  assert.match(resummon.body.messages[1].content, /Write all natural-language fields in Russian/);
+  await page.waitForFunction(
+    () => /Кратко:/.test(document.querySelector('#detail .ai-panel')?.textContent ?? ''),
+    null,
+    { timeout: 20_000 },
+  );
+  await page.keyboard.press('Escape');
+  step('Russian detail: translated title/text + original toggle + Russian summary prompt');
+
+  await page.locator('.nav-item[data-view="digest"]').click();
+  await page.waitForSelector('.digest-view:not(.hidden)');
+  await page.locator('.digest-hero [data-action="generate-digest"]').click();
+  await page.waitForFunction(
+    () => document.querySelector('.digest-title')?.textContent === 'Ваш ежедневный AI-дайджест',
+    null,
+    { timeout: 20_000 },
+  );
+  const digestText = await page.locator('.digest-view').textContent();
+  assert.match(digestText, /Ваш персональный дайджест/);
+  assert.match(digestText, /Почему это важно/);
+  assert.match(digestText, /Главное для вас/);
+  await shot(page, '11-russian-digest');
+
+  await page.locator('.sidebar-footer [data-action="settings"]').click();
+  await page.waitForSelector('.modal #set-ui-language', { timeout: 5000 });
+  assert.match(await page.locator('.modal').textContent(), /Настройки/);
+  assert.equal(await page.locator('#set-ui-language').inputValue(), 'ru');
+  await page.waitForTimeout(300);
+  await shot(page, '12-russian-settings');
+  await page.locator('.modal [data-action="close-modal"]').first().click();
+  await page.waitForSelector('.modal', { state: 'detached', timeout: 5000 });
+  step('Russian digest + Russian settings modal');
+
+  await page.locator('.lang-switch [data-action="set-ui-lang"][data-lang="en"]').click();
+  await page.waitForFunction(
+    () => document.querySelector('.nav-item[data-view="for-you"] span')?.textContent === 'For You',
+    null,
+    { timeout: 8000 },
+  );
+  await page.locator('.nav-item[data-view="all"]').click();
+  await page.waitForFunction(
+    () => {
+      const titles = [...document.querySelectorAll('.article-list .card .card-title')].map((el) => el.textContent || '');
+      return titles.length === 5 && titles.some((title) => title === 'DeepSeek ships a faster TypeScript SDK');
+    },
+    null,
+    { timeout: 10_000 },
+  );
+  const savedRuState = JSON.parse(readFileSync(join(dataDir, 'state.json'), 'utf8'));
+  assert.equal(savedRuState.settings.uiLanguage, 'en');
+  const translatedArticle = savedRuState.articles.find((a) => a.title === 'DeepSeek ships a faster TypeScript SDK');
+  assert.ok(translatedArticle?.ruTitle?.startsWith('Перевод: '), 'Russian translation must be persisted');
+  assert.ok(translatedArticle?.ruContent?.startsWith('Переведённый текст: '));
+  step('switching back to English restores original titles; translations kept in state');
+
+  // 16. Local mode: no API key at all → local extractive summaries + local digest, no DeepSeek calls.
   await app.close();
   {
     const localDir = mkdtempSync(join(tmpdir(), 'sloyka-e2e-local-'));
@@ -489,7 +649,7 @@ try {
     step('local mode without API key: local summaries + local digest, zero API calls');
   }
 
-  // 16. No renderer errors during the whole run.
+  // 17. No renderer errors during the whole run.
   assert.deepEqual(errors, [], `renderer errors: ${errors.join(' | ')}`);
   step('no renderer console/page errors');
 

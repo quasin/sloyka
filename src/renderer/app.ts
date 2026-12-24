@@ -1,9 +1,19 @@
+import {
+  digestsLabel,
+  errorsLabel,
+  resolveUiLanguage,
+  sourcesLabel,
+  storiesLabel,
+  t,
+  type MessageKey,
+  type UiLang,
+  type UiLanguageSetting,
+} from '../shared/i18n';
 import type {
   AppEvent,
   AppInfo,
   Article,
   Digest,
-  Language,
   SerializedState,
   Settings,
   SloykaApi,
@@ -25,7 +35,7 @@ interface SettingsDraft {
   model: string;
   baseUrl: string;
   interests: string;
-  language: Language;
+  uiLanguage: UiLanguageSetting;
   refreshMinutes: string;
   maxPerFeed: string;
   autoSummarize: boolean;
@@ -72,6 +82,7 @@ const EMPTY_SETTINGS: Settings & { hasApiKey: boolean } = {
   baseUrl: 'https://api.deepseek.com',
   interests: '',
   language: 'auto',
+  uiLanguage: 'auto',
   refreshMinutes: 30,
   maxPerFeed: 25,
   autoSummarize: true,
@@ -104,6 +115,18 @@ let reloading = false;
 let reloadQueued = false;
 
 // ---------------------------------------------------------------------------
+// i18n helpers
+// ---------------------------------------------------------------------------
+
+function currentLang(): UiLang {
+  return resolveUiLanguage(state.settings.uiLanguage, navigator.language);
+}
+
+function tr(key: MessageKey, params?: Record<string, string | number>): string {
+  return t(currentLang(), key, params);
+}
+
+// ---------------------------------------------------------------------------
 // DOM helpers
 // ---------------------------------------------------------------------------
 
@@ -116,6 +139,8 @@ function byId<T extends HTMLElement>(id: string): T {
 const navEl = byId<HTMLDivElement>('nav');
 const sourceListEl = byId<HTMLDivElement>('source-list');
 const footerEl = byId<HTMLDivElement>('sidebar-footer');
+const sourcesLabelEl = byId<HTMLSpanElement>('sources-label');
+const brandSubEl = byId<HTMLDivElement>('brand-sub');
 const viewTitleEl = byId<HTMLHeadingElement>('view-title');
 const viewSubEl = byId<HTMLParagraphElement>('view-sub');
 const searchEl = byId<HTMLInputElement>('search');
@@ -165,27 +190,31 @@ function safeUrl(value: unknown): string | null {
 }
 
 function truncate(text: string, max: number): string {
-  const t = text ?? '';
-  return t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t;
+  const s = text ?? '';
+  return s.length > max ? s.slice(0, max - 1).trimEnd() + '…' : s;
 }
 
 function timeAgo(ts: number): string {
   const diff = Date.now() - ts;
   if (!Number.isFinite(diff)) return '';
   const sec = Math.max(0, Math.round(diff / 1000));
-  if (sec < 60) return 'just now';
+  if (sec < 60) return tr('time.justNow');
   const min = Math.round(sec / 60);
-  if (min < 60) return `${min}m ago`;
+  if (min < 60) return tr('time.min', { n: min });
   const hours = Math.round(min / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return tr('time.hour', { n: hours });
   const days = Math.round(hours / 24);
-  if (days < 14) return `${days}d ago`;
+  if (days < 14) return tr('time.day', { n: days });
   return formatDate(ts);
+}
+
+function dateLocale(): string {
+  return currentLang() === 'ru' ? 'ru-RU' : 'en-US';
 }
 
 function formatDate(ts: number): string {
   try {
-    return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    return new Date(ts).toLocaleDateString(dateLocale(), { month: 'short', day: 'numeric', year: 'numeric' });
   } catch {
     return '';
   }
@@ -193,7 +222,7 @@ function formatDate(ts: number): string {
 
 function formatDateTime(ts: number): string {
   try {
-    return new Date(ts).toLocaleString(undefined, {
+    return new Date(ts).toLocaleString(dateLocale(), {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
@@ -211,15 +240,33 @@ function cleanError(err: unknown): string {
   return msg;
 }
 
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
+function displayTitle(a: Article): string {
+  return currentLang() === 'ru' && a.ruTitle ? a.ruTitle : a.title;
+}
+
+function displayBody(a: Article): string {
+  return currentLang() === 'ru' && a.ruContent ? a.ruContent : a.content;
 }
 
 function scoreLabel(score: number): string {
-  if (score >= 80) return 'Must-read';
-  if (score >= 60) return 'Relevant';
-  if (score >= 40) return 'Interesting';
-  return 'Low signal';
+  if (score >= 80) return tr('score.mustRead');
+  if (score >= 60) return tr('score.relevant');
+  if (score >= 40) return tr('score.interesting');
+  return tr('score.lowSignal');
+}
+
+function scoreShort(score: number): string {
+  if (score >= 80) return tr('card.score.top');
+  if (score >= 60) return tr('card.score.high');
+  if (score >= 40) return tr('card.score.mid');
+  return tr('card.score.low');
+}
+
+function sentimentLabel(value: string): string {
+  if (value === 'positive') return tr('sentiment.positive');
+  if (value === 'negative') return tr('sentiment.negative');
+  if (value === 'mixed') return tr('sentiment.mixed');
+  return tr('sentiment.neutral');
 }
 
 function showToast(kind: 'info' | 'success' | 'error', message: string): void {
@@ -234,6 +281,22 @@ function showToast(kind: 'info' | 'success' | 'error', message: string): void {
   }, 4200);
 }
 
+function applyStaticLabels(): void {
+  const lang = currentLang();
+  document.documentElement.lang = lang;
+  document.title = t(lang, 'app.name');
+  brandSubEl.textContent = t(lang, 'app.brandSub');
+  sourcesLabelEl.textContent = t(lang, 'sources.title');
+  searchEl.placeholder = t(lang, 'topbar.searchPlaceholder');
+  unreadToggleEl.title = t(lang, 'topbar.unreadTitle');
+  refreshBtn.title = t(lang, 'topbar.refreshTitle');
+  navEl.setAttribute('aria-label', lang === 'ru' ? 'Разделы' : 'Views');
+  const addBtn = document.querySelector<HTMLButtonElement>('[data-action="add-source"]');
+  if (addBtn) addBtn.title = t(lang, 'sources.addTitle');
+  const opmlBtn = document.querySelector<HTMLButtonElement>('[data-action="import-opml"]');
+  if (opmlBtn) opmlBtn.title = t(lang, 'sources.opmlTitle');
+}
+
 // ---------------------------------------------------------------------------
 // Sidebar
 // ---------------------------------------------------------------------------
@@ -242,10 +305,10 @@ function navItems(): { id: View; label: string; icon: string; count: number }[] 
   const unread = state.articles.filter((a) => !a.read).length;
   const starred = state.articles.filter((a) => a.starred).length;
   return [
-    { id: 'for-you', label: 'For You', icon: icons.sparkles, count: unread },
-    { id: 'all', label: 'All Articles', icon: icons.layers, count: state.articles.length },
-    { id: 'starred', label: 'Starred', icon: icons.star, count: starred },
-    { id: 'digest', label: 'AI Digest', icon: icons.digest, count: state.digests.length },
+    { id: 'for-you', label: tr('nav.forYou'), icon: icons.sparkles, count: unread },
+    { id: 'all', label: tr('nav.all'), icon: icons.layers, count: state.articles.length },
+    { id: 'starred', label: tr('nav.starred'), icon: icons.star, count: starred },
+    { id: 'digest', label: tr('nav.digest'), icon: icons.digest, count: state.digests.length },
   ];
 }
 
@@ -263,8 +326,9 @@ function renderNav(): void {
 }
 
 function renderSources(): void {
+  const lang = currentLang();
   if (state.sources.length === 0) {
-    sourceListEl.innerHTML = `<div class="about-line" style="padding: 8px 12px">No sources yet. Add an RSS feed or import an OPML file.</div>`;
+    sourceListEl.innerHTML = `<div class="about-line" style="padding: 8px 12px">${esc(tr('sources.empty'))}</div>`;
     return;
   }
   sourceListEl.innerHTML = state.sources
@@ -274,12 +338,12 @@ function renderSources(): void {
       let meta: string;
       let metaClass = '';
       if (src.lastError) {
-        meta = `Error: ${truncate(src.lastError, 46)}`;
+        meta = t(lang, 'sources.errorPrefix', { message: truncate(src.lastError, 46) });
         metaClass = 'error';
       } else if (src.lastFetchedAt) {
-        meta = `${plural(count, 'story', 'stories')} · ${timeAgo(src.lastFetchedAt)}`;
+        meta = `${storiesLabel(lang, count)} · ${timeAgo(src.lastFetchedAt)}`;
       } else {
-        meta = `${plural(count, 'story', 'stories')} · not fetched`;
+        meta = `${storiesLabel(lang, count)} · ${t(lang, 'sources.notFetched')}`;
       }
       return `
       <div class="source-row ${src.enabled ? '' : 'disabled'}">
@@ -289,8 +353,8 @@ function renderSources(): void {
           <div class="source-meta ${metaClass}" title="${src.lastError ? esc(src.lastError) : esc(src.url)}">${esc(meta)}</div>
         </div>
         <div class="source-actions">
-          <button class="switch ${src.enabled ? 'on' : ''}" data-action="toggle-source" data-id="${esc(src.id)}" title="${src.enabled ? 'Enabled — click to pause' : 'Disabled — click to enable'}"></button>
-          <button class="source-remove" data-action="remove-source" data-id="${esc(src.id)}" title="Remove source">
+          <button class="switch ${src.enabled ? 'on' : ''}" data-action="toggle-source" data-id="${esc(src.id)}" title="${esc(src.enabled ? t(lang, 'sources.enabledTitle') : t(lang, 'sources.disabledTitle'))}"></button>
+          <button class="source-remove" data-action="remove-source" data-id="${esc(src.id)}" title="${esc(t(lang, 'sources.removeTitle'))}">
             <svg viewBox="0 0 24 24" width="13" height="13"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
         </div>
@@ -300,30 +364,38 @@ function renderSources(): void {
 }
 
 function renderSidebarFooter(): void {
+  const lang = currentLang();
   const s = state.settings;
   const aiBusy = refreshing || (aiProgress !== null && aiProgress.pending > 0);
   let modeClass = s.hasApiKey ? 'online' : '';
-  let modeText = s.hasApiKey ? `DeepSeek · ${s.model}` : 'Local mode · add a key';
+  let modeText = s.hasApiKey ? `DeepSeek · ${s.model}` : t(lang, 'mode.local');
   if (refreshing && refreshProgress) {
     modeClass += ' busy';
     modeText = refreshProgress.sourceName
-      ? `Fetching ${refreshProgress.sourceName}…`
-      : 'Refreshing feeds…';
+      ? t(lang, 'mode.fetching', { source: refreshProgress.sourceName })
+      : t(lang, 'mode.refreshing');
   } else if (aiBusy && aiProgress && aiProgress.pending > 0) {
     modeClass += ' busy';
-    modeText = `AI reading ${plural(aiProgress.pending, 'story', 'stories')}…`;
+    modeText = t(lang, 'mode.aiReading', { stories: storiesLabel(lang, aiProgress.pending) });
   }
+  const rankTitle = s.hasApiKey ? t(lang, 'mode.aiRankTitleWithKey') : t(lang, 'mode.aiRankTitleNoKey');
   footerEl.innerHTML = `
-    <div class="ai-mode ${modeClass}">
-      <span class="dot"></span>
-      <span>${esc(modeText)}</span>
+    <div class="footer-top">
+      <div class="ai-mode ${modeClass}">
+        <span class="dot"></span>
+        <span class="ai-mode-text">${esc(modeText)}</span>
+      </div>
+      <div class="lang-switch" role="group" aria-label="${esc(t(lang, 'lang.title'))}">
+        <button class="${lang === 'en' ? 'active' : ''}" data-action="set-ui-lang" data-lang="en" title="English interface">EN</button>
+        <button class="${lang === 'ru' ? 'active' : ''}" data-action="set-ui-lang" data-lang="ru" title="Русский интерфейс">RU</button>
+      </div>
     </div>
     <div style="display:flex;gap:8px">
-      <button class="btn btn-sm" style="flex:1;justify-content:center" data-action="rank" ${!s.hasApiKey || rankingBusy ? 'disabled' : ''} title="${s.hasApiKey ? 'Score all stories against your interests with DeepSeek' : 'Add a DeepSeek API key to rank with AI'}">
-        ${icons.bolt} ${rankingBusy ? 'Ranking…' : 'AI Rank'}
+      <button class="btn btn-sm" style="flex:1;justify-content:center" data-action="rank" ${!s.hasApiKey || rankingBusy ? 'disabled' : ''} title="${esc(rankTitle)}">
+        ${icons.bolt} ${rankingBusy ? esc(t(lang, 'mode.ranking')) : esc(t(lang, 'mode.aiRank'))}
       </button>
-      <button class="btn btn-sm" style="flex:1;justify-content:center" data-action="settings" title="Settings">
-        ${icons.settings} Settings
+      <button class="btn btn-sm" style="flex:1;justify-content:center" data-action="settings" title="${esc(t(lang, 'mode.settingsTitle'))}">
+        ${icons.settings} ${esc(t(lang, 'mode.settings'))}
       </button>
     </div>`;
 }
@@ -339,27 +411,44 @@ function renderSidebar(): void {
 // ---------------------------------------------------------------------------
 
 function viewMeta(): { title: string; sub: string } {
+  const lang = currentLang();
   const unread = state.articles.filter((a) => !a.read).length;
   const latestFetch = Math.max(0, ...state.sources.map((s) => s.lastFetchedAt ?? 0));
-  const updated = latestFetch ? `updated ${timeAgo(latestFetch)}` : 'not refreshed yet';
+  const updated = latestFetch
+    ? t(lang, 'updated.at', { time: timeAgo(latestFetch) })
+    : t(lang, 'updated.never');
   switch (view) {
     case 'for-you':
       return {
-        title: 'For You',
-        sub: `${plural(unread, 'unread story', 'unread stories')} of ${state.articles.length} · ranked for your interests · ${updated}`,
+        title: t(lang, 'nav.forYou'),
+        sub: t(lang, 'sub.forYou', { unread, total: state.articles.length, updated }),
       };
     case 'all':
-      return { title: 'All Articles', sub: `${plural(state.articles.length, 'story', 'stories')} from ${plural(state.sources.length, 'source', 'sources')} · ${updated}` };
+      return {
+        title: t(lang, 'nav.all'),
+        sub: t(lang, 'sub.all', {
+          stories: storiesLabel(lang, state.articles.length),
+          sources: sourcesLabel(lang, state.sources.length),
+          updated,
+        }),
+      };
     case 'starred': {
       const starred = state.articles.filter((a) => a.starred).length;
-      return { title: 'Starred', sub: `${plural(starred, 'saved story', 'saved stories')}` };
+      return { title: t(lang, 'nav.starred'), sub: t(lang, 'sub.starred', { count: starred }) };
     }
     case 'digest':
-      return { title: 'AI Digest', sub: `${plural(state.digests.length, 'briefing', 'briefings')} generated by ${state.settings.hasApiKey ? 'DeepSeek' : 'local summarizer'}` };
+      return {
+        title: t(lang, 'nav.digest'),
+        sub: t(lang, 'sub.digest', {
+          count: digestsLabel(lang, state.digests.length),
+          engine: state.settings.hasApiKey ? t(lang, 'engine.deepseek') : t(lang, 'engine.local'),
+        }),
+      };
   }
 }
 
 function renderTopbar(): void {
+  const lang = currentLang();
   const meta = viewMeta();
   viewTitleEl.textContent = meta.title;
   viewSubEl.textContent = meta.sub;
@@ -369,37 +458,45 @@ function renderTopbar(): void {
   unreadToggleEl.classList.toggle('hidden', isDigest);
   sortSegEl.innerHTML = (
     [
-      { id: 'for-you', label: 'Best' },
-      { id: 'newest', label: 'Newest' },
+      { id: 'for-you', label: t(lang, 'topbar.best') },
+      { id: 'newest', label: t(lang, 'topbar.newest') },
     ] as { id: SortMode; label: string }[]
   )
     .map(
       (o) =>
-        `<button class="${sortMode === o.id ? 'active' : ''}" data-action="sort" data-sort="${o.id}">${o.label}</button>`,
+        `<button class="${sortMode === o.id ? 'active' : ''}" data-action="sort" data-sort="${o.id}">${esc(o.label)}</button>`,
     )
     .join('');
   unreadOnlyEl.checked = unreadOnly;
 
+  const unreadLabel = unreadToggleEl.querySelector('span');
+  if (unreadLabel) unreadLabel.textContent = t(lang, 'topbar.unread');
+
   refreshBtn.disabled = refreshing;
   refreshBtn.classList.toggle('spinning', refreshing);
-  refreshLabelEl.textContent = refreshing ? 'Refreshing…' : 'Refresh';
+  refreshLabelEl.textContent = refreshing ? t(lang, 'topbar.refreshing') : t(lang, 'topbar.refresh');
 }
 
 function renderStatusStrip(): void {
+  const lang = currentLang();
   const parts: string[] = [];
   if (refreshing && refreshProgress) {
     const pct = refreshProgress.total ? Math.round((refreshProgress.done / refreshProgress.total) * 100) : 0;
     parts.push(`
       <span class="spinner"></span>
-      <span>${refreshProgress.sourceName ? `Fetching ${esc(refreshProgress.sourceName)}…` : 'Refreshing feeds…'}</span>
+      <span>${esc(
+        refreshProgress.sourceName
+          ? t(lang, 'status.fetching', { source: refreshProgress.sourceName })
+          : t(lang, 'status.refreshing'),
+      )}</span>
       <span class="bar"><i style="width:${pct}%"></i></span>
-      <span>${refreshProgress.done}/${refreshProgress.total} sources</span>`);
+      <span>${esc(t(lang, 'status.sources', { done: refreshProgress.done, total: refreshProgress.total }))}</span>`);
   } else if (aiProgress && aiProgress.pending > 0) {
     const total = Math.max(aiProgress.total, aiProgress.done + aiProgress.pending, 1);
     const pct = Math.min(100, Math.round((aiProgress.done / total) * 100));
     parts.push(`
       <span class="spinner"></span>
-      <span>AI is reading ${plural(aiProgress.pending, 'story', 'stories')}…</span>
+      <span>${esc(t(lang, 'status.aiReading', { stories: storiesLabel(lang, aiProgress.pending) }))}</span>
       <span class="bar"><i style="width:${pct}%"></i></span>
       <span>${aiProgress.done}/${total}</span>`);
   }
@@ -424,8 +521,10 @@ function matchesSearch(article: Article, q: string): boolean {
   if (!q) return true;
   const haystack = [
     article.title,
+    article.ruTitle ?? '',
     article.sourceName,
     article.content,
+    article.ruContent ?? '',
     article.category ?? '',
     article.whyItMatters ?? '',
     ...(article.tags ?? []),
@@ -434,7 +533,7 @@ function matchesSearch(article: Article, q: string): boolean {
     .join(' ')
     .toLowerCase();
   const tokens = q.split(/\s+/).filter(Boolean);
-  return tokens.every((t) => haystack.includes(t));
+  return tokens.every((tok) => haystack.includes(tok));
 }
 
 function visibleArticles(): Article[] {
@@ -444,12 +543,9 @@ function visibleArticles(): Article[] {
   const q = search.trim().toLowerCase();
   if (q) list = list.filter((a) => matchesSearch(a, q));
 
-  const mode: SortMode = view === 'for-you' ? sortMode : sortMode;
   if (view === 'starred' && sortMode === 'for-you') {
     list.sort((a, b) => Number(b.starred) - Number(a.starred) || b.publishedAt - a.publishedAt);
-  } else if (mode === 'for-you' && view !== 'all') {
-    list.sort((a, b) => effectiveScore(b) - effectiveScore(a) || b.publishedAt - a.publishedAt);
-  } else if (mode === 'for-you') {
+  } else if (sortMode === 'for-you') {
     list.sort((a, b) => effectiveScore(b) - effectiveScore(a) || b.publishedAt - a.publishedAt);
   } else {
     list.sort((a, b) => b.publishedAt - a.publishedAt);
@@ -458,37 +554,50 @@ function visibleArticles(): Article[] {
 }
 
 function aiRowHtml(a: Article): string {
+  const lang = currentLang();
   const chips: string[] = [];
+  if (lang === 'ru' && a.translationStatus === 'pending' && !a.ruContent) {
+    chips.push(`<span class="chip translation pending">${esc(t(lang, 'tr.pending'))}</span>`);
+  }
   if (a.aiStatus === 'pending') {
-    chips.push('<span class="chip pending"><span class="pulse-dot"></span>AI reading…</span>');
+    chips.push(`<span class="chip pending"><span class="pulse-dot"></span>${esc(t(lang, 'card.aiReading'))}</span>`);
   } else if (a.aiStatus === 'error') {
-    chips.push(`<span class="chip error" title="${esc(a.aiError ?? 'AI request failed')}">AI failed · local summary</span>`);
+    chips.push(
+      `<span class="chip error" title="${esc(a.aiError ?? t(lang, 'detail.aiFailed'))}">${esc(t(lang, 'card.aiFailedLocal'))}</span>`,
+    );
   } else if (a.aiStatus === 'done') {
     if (a.aiModel && a.aiModel !== 'local-extractive') {
-      chips.push(`<span class="chip ai" title="Summarized with ${esc(a.aiModel)}">${icons.sparkles} AI summary</span>`);
+      chips.push(
+        `<span class="chip ai" title="${esc(t(lang, 'card.aiSummaryTitle', { model: a.aiModel }))}">${icons.sparkles} ${esc(t(lang, 'card.aiSummary'))}</span>`,
+      );
     } else {
-      chips.push('<span class="chip local" title="Extractive summary generated on this device">Local summary</span>');
+      chips.push(
+        `<span class="chip local" title="${esc(t(lang, 'card.localSummaryTitle'))}">${esc(t(lang, 'card.localSummary'))}</span>`,
+      );
     }
-    if (a.sentiment && a.sentiment !== 'neutral' && a.aiStatus === 'done' && a.aiModel !== 'local-extractive') {
-      chips.push(`<span class="chip">${esc(a.sentiment)}</span>`);
+    if (a.sentiment && a.sentiment !== 'neutral' && a.aiModel !== 'local-extractive') {
+      chips.push(`<span class="chip">${esc(sentimentLabel(a.sentiment))}</span>`);
     }
   }
   if (a.aiStatus === 'idle') {
     chips.push(
-      `<button class="btn btn-sm btn-ghost" data-action="summarize" data-id="${esc(a.id)}" title="Summarize this story with AI">${icons.sparkles} Summarize</button>`,
+      `<button class="btn btn-sm btn-ghost" data-action="summarize" data-id="${esc(a.id)}" title="${esc(t(lang, 'card.summarizeTitle'))}">${icons.sparkles} ${esc(t(lang, 'card.summarize'))}</button>`,
     );
   }
   return chips.join('');
 }
 
 function cardHtml(a: Article): string {
+  const lang = currentLang();
   const score = typeof a.relevance === 'number' ? a.relevance : null;
   const scoreClass = score === null ? '' : score >= 70 ? 'high' : score >= 45 ? 'mid' : '';
-  const snippetSource = a.summary && a.summary.length > 0 ? a.summary[0] : a.content;
+  const snippetSource = a.summary && a.summary.length > 0 ? a.summary[0] : displayBody(a);
   const snippet = truncate(snippetSource.replace(/\s+/g, ' ').trim(), 230);
   const tags = (a.tags ?? []).slice(0, 4);
   const metaCategory = a.category && a.category !== 'General' ? a.category : '';
   const aiRow = aiRowHtml(a);
+  const title = displayTitle(a);
+  const starTitle = a.starred ? t(lang, 'card.unstar') : t(lang, 'card.star');
   return `
   <article class="card ${a.read ? 'read' : 'unread'} ${selectedId === a.id ? 'selected' : ''}" data-card-id="${esc(a.id)}" data-action="open-article" data-id="${esc(a.id)}">
     <div class="card-main">
@@ -497,34 +606,35 @@ function cardHtml(a: Article): string {
         <span class="meta-sep">·</span>
         <span title="${esc(formatDateTime(a.publishedAt))}">${esc(timeAgo(a.publishedAt))}</span>
         ${metaCategory ? `<span class="meta-sep">·</span><span>${esc(metaCategory)}</span>` : ''}
-        ${a.starred ? `<span class="meta-sep">·</span><span title="Starred">★ Starred</span>` : ''}
+        ${a.starred ? `<span class="meta-sep">·</span><span title="${esc(t(lang, 'card.starred'))}">${esc(t(lang, 'card.starred'))}</span>` : ''}
       </div>
-      <h3 class="card-title">${esc(a.title)}</h3>
+      <h3 class="card-title">${esc(title)}</h3>
       <p class="card-snippet ${a.summary ? 'ai' : ''}">${esc(snippet)}</p>
-      ${tags.length ? `<div class="card-tags">${tags.map((t) => `<span class="tag">#${esc(t)}</span>`).join('')}</div>` : ''}
+      ${tags.length ? `<div class="card-tags">${tags.map((tag) => `<span class="tag">#${esc(tag)}</span>`).join('')}</div>` : ''}
       ${aiRow ? `<div class="card-ai-row">${aiRow}</div>` : ''}
     </div>
     <aside class="card-side">
       ${
         score !== null
-          ? `<div class="score ${scoreClass}" title="Relevance to your interests: ${score}/100 — ${scoreLabel(score)}"><b>${score}</b><span>${score >= 80 ? 'top' : score >= 60 ? 'high' : score >= 40 ? 'mid' : 'low'}</span></div>`
+          ? `<div class="score ${scoreClass}" title="${esc(t(lang, 'card.scoreTitle', { score, label: scoreLabel(score) }))}"><b>${score}</b><span>${esc(scoreShort(score))}</span></div>`
           : '<div></div>'
       }
-      <button class="star-btn ${a.starred ? 'starred' : ''}" data-action="star" data-id="${esc(a.id)}" title="${a.starred ? 'Remove star' : 'Star this story'}">${icons.star}</button>
+      <button class="star-btn ${a.starred ? 'starred' : ''}" data-action="star" data-id="${esc(a.id)}" title="${esc(starTitle)}">${icons.star}</button>
     </aside>
   </article>`;
 }
 
 function emptyStateHtml(): string {
+  const lang = currentLang();
   if (state.sources.length === 0) {
     return `
     <div class="empty">
       <div class="empty-mark">${icons.inbox}</div>
-      <h2>No sources yet</h2>
-      <p>Add RSS or Atom feeds to start building your personal front page. You can also import an existing OPML subscription list.</p>
+      <h2>${esc(t(lang, 'empty.noSources.title'))}</h2>
+      <p>${esc(t(lang, 'empty.noSources.text'))}</p>
       <div class="btn-row">
-        <button class="btn btn-primary" data-action="add-source">${icons.plus} Add a source</button>
-        <button class="btn" data-action="import-opml">${icons.upload} Import OPML</button>
+        <button class="btn btn-primary" data-action="add-source">${icons.plus} ${esc(t(lang, 'empty.addSource'))}</button>
+        <button class="btn" data-action="import-opml">${icons.upload} ${esc(t(lang, 'empty.importOpml'))}</button>
       </div>
     </div>`;
   }
@@ -532,21 +642,21 @@ function emptyStateHtml(): string {
     return `
     <div class="empty">
       <div class="empty-mark">${icons.sparkles}</div>
-      <h2>Your front page is waiting</h2>
-      <p>Pull the freshest stories from your ${plural(state.sources.length, 'source', 'sources')}. Sloyka will fetch them, then summarize and rank the newest ones for your interests.</p>
+      <h2>${esc(t(lang, 'empty.noArticles.title'))}</h2>
+      <p>${esc(t(lang, 'empty.noArticles.text', { sources: sourcesLabel(lang, state.sources.length) }))}</p>
       <div class="btn-row">
-        <button class="btn btn-primary" data-action="refresh">${icons.refresh} Fetch stories</button>
-        <button class="btn" data-action="settings">${icons.settings} Tune interests</button>
+        <button class="btn btn-primary" data-action="refresh">${icons.refresh} ${esc(t(lang, 'empty.fetchStories'))}</button>
+        <button class="btn" data-action="settings">${icons.settings} ${esc(t(lang, 'empty.tuneInterests'))}</button>
       </div>
     </div>`;
   }
   return `
     <div class="empty">
       <div class="empty-mark">${icons.search}</div>
-      <h2>Nothing matches</h2>
-      <p>No stories match your current search and filters. Try a different query or clear the filters.</p>
+      <h2>${esc(t(lang, 'empty.noMatch.title'))}</h2>
+      <p>${esc(t(lang, 'empty.noMatch.text'))}</p>
       <div class="btn-row">
-        <button class="btn" data-action="clear-filters">Clear filters</button>
+        <button class="btn" data-action="clear-filters">${esc(t(lang, 'empty.clearFilters'))}</button>
       </div>
     </div>`;
 }
@@ -572,7 +682,9 @@ function renderList(): void {
   articleListEl.innerHTML =
     shown.map((a) => cardHtml(a)).join('') +
     (list.length > shown.length
-      ? `<div class="about-line" style="text-align:center;padding:10px">Showing ${shown.length} of ${list.length} stories — narrow the list with search or Unread.</div>`
+      ? `<div class="about-line" style="text-align:center;padding:10px">${esc(
+          tr('list.showing', { shown: shown.length, total: list.length }),
+        )}</div>`
       : '');
 }
 
@@ -581,30 +693,31 @@ function renderList(): void {
 // ---------------------------------------------------------------------------
 
 function detailAiPanel(a: Article): string {
+  const lang = currentLang();
   if (a.aiStatus === 'pending') {
     return `
       <div class="panel ai-panel">
-        <div class="panel-head"><div class="panel-title">${icons.sparkles} AI briefing</div></div>
-        <div class="skeleton" aria-label="AI is reading"><span></span><span></span><span></span></div>
-        <p class="about-line" style="margin-top:10px">Sloyka is reading this story…</p>
+        <div class="panel-head"><div class="panel-title">${icons.sparkles} ${esc(t(lang, 'detail.aiBriefing'))}</div></div>
+        <div class="skeleton" aria-label="${esc(t(lang, 'detail.reading'))}"><span></span><span></span><span></span></div>
+        <p class="about-line" style="margin-top:10px">${esc(t(lang, 'detail.reading'))}</p>
       </div>`;
   }
   if (a.aiStatus === 'idle') {
     return `
       <div class="panel">
-        <div class="panel-title" style="margin-bottom:8px">${icons.sparkles} AI briefing</div>
-        <p class="about-line" style="margin-bottom:12px">This story has not been summarized yet. ${
-          state.settings.hasApiKey ? 'Let DeepSeek read it and score it for your interests.' : 'No API key is configured, so Sloyka will make a local extractive summary.'
-        }</p>
-        <button class="btn btn-primary btn-sm" data-action="summarize" data-id="${esc(a.id)}">${icons.sparkles} Summarize with AI</button>
+        <div class="panel-title" style="margin-bottom:8px">${icons.sparkles} ${esc(t(lang, 'detail.aiBriefing'))}</div>
+        <p class="about-line" style="margin-bottom:12px">${esc(
+          state.settings.hasApiKey ? t(lang, 'detail.notSummarizedWithKey') : t(lang, 'detail.notSummarizedNoKey'),
+        )}</p>
+        <button class="btn btn-primary btn-sm" data-action="summarize" data-id="${esc(a.id)}">${icons.sparkles} ${esc(t(lang, 'detail.summarizeWithAi'))}</button>
       </div>`;
   }
   if (a.aiStatus === 'error' && !(a.summary && a.summary.length)) {
     return `
       <div class="panel ai-panel">
-        <div class="panel-head"><div class="panel-title">${icons.sparkles} AI briefing</div></div>
-        <div class="alert">${esc(a.aiError ?? 'AI request failed')}</div>
-        <button class="btn btn-sm" data-action="summarize" data-id="${esc(a.id)}" data-force="1">Try again</button>
+        <div class="panel-head"><div class="panel-title">${icons.sparkles} ${esc(t(lang, 'detail.aiBriefing'))}</div></div>
+        <div class="alert">${esc(a.aiError ?? t(lang, 'detail.aiFailed'))}</div>
+        <button class="btn btn-sm" data-action="summarize" data-id="${esc(a.id)}" data-force="1">${esc(t(lang, 'detail.tryAgain'))}</button>
       </div>`;
   }
   const isAi = a.aiModel !== 'local-extractive';
@@ -612,10 +725,10 @@ function detailAiPanel(a: Article): string {
   return `
     <div class="panel ai-panel">
       <div class="panel-head">
-        <div class="panel-title">${icons.sparkles} AI briefing</div>
-        <span class="chip ${isAi ? 'ai' : 'local'}">${isAi ? esc(a.aiModel ?? 'DeepSeek') : 'Local summary'}</span>
+        <div class="panel-title">${icons.sparkles} ${esc(t(lang, 'detail.aiBriefing'))}</div>
+        <span class="chip ${isAi ? 'ai' : 'local'}">${isAi ? esc(a.aiModel ?? 'DeepSeek') : esc(t(lang, 'card.localSummary'))}</span>
       </div>
-      ${a.aiStatus === 'error' ? `<div class="alert" style="margin-bottom:12px">${esc(a.aiError ?? 'AI request failed')} — showing a local summary instead.</div>` : ''}
+      ${a.aiStatus === 'error' ? `<div class="alert" style="margin-bottom:12px">${esc(t(lang, 'detail.errorLocal', { error: a.aiError ?? t(lang, 'detail.aiFailed') }))}</div>` : ''}
       ${
         a.summary && a.summary.length
           ? `<ul class="summary-list">${a.summary.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>`
@@ -623,20 +736,20 @@ function detailAiPanel(a: Article): string {
       }
       ${
         a.keyPoints && a.keyPoints.length
-          ? `<div class="panel-label" style="margin-top:16px">Key points</div><ul class="keypoints">${a.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul>`
+          ? `<div class="panel-label" style="margin-top:16px">${esc(t(lang, 'detail.keyPoints'))}</div><ul class="keypoints">${a.keyPoints.map((k) => `<li>${esc(k)}</li>`).join('')}</ul>`
           : ''
       }
-      ${a.whyItMatters ? `<p class="why">Why it matters: ${esc(a.whyItMatters)}</p>` : ''}
+      ${a.whyItMatters ? `<p class="why">${esc(t(lang, 'detail.whyItMatters', { text: a.whyItMatters }))}</p>` : ''}
       ${
         score !== null
           ? `<div class="relevance-row">
-              <span style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--dim)">Relevance</span>
+              <span style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--dim)">${esc(t(lang, 'detail.relevance'))}</span>
               <span class="relevance-bar"><i style="width:${Math.max(2, Math.min(100, score))}%"></i></span>
-              <span class="relevance-num">${score}/100 · ${scoreLabel(score)}</span>
+              <span class="relevance-num">${esc(t(lang, 'detail.relevanceValue', { score, label: scoreLabel(score) }))}</span>
             </div>`
           : ''
       }
-      ${a.tags && a.tags.length ? `<div class="card-tags" style="margin-top:14px">${a.tags.map((t) => `<span class="tag">#${esc(t)}</span>`).join('')}</div>` : ''}
+      ${a.tags && a.tags.length ? `<div class="card-tags" style="margin-top:14px">${a.tags.map((tag) => `<span class="tag">#${esc(tag)}</span>`).join('')}</div>` : ''}
     </div>`;
 }
 
@@ -648,9 +761,28 @@ function renderDetail(): void {
     detailBackdropEl.classList.add('hidden');
     return;
   }
+  const lang = currentLang();
+  const uiRu = lang === 'ru';
   const url = safeUrl(a.link);
   const image = safeUrl(a.imageUrl);
   const prevScroll = detailEl.querySelector('.detail-body')?.scrollTop ?? 0;
+  const title = displayTitle(a);
+  const body = displayBody(a);
+  const translated = uiRu && !!a.ruContent;
+  const showOriginal = translated && a.content !== a.ruContent;
+  const titleTranslated = uiRu && !!a.ruTitle && a.ruTitle !== a.title;
+
+  let transChip = '';
+  if (a.translationStatus === 'pending' && !a.ruContent) {
+    transChip = `<span class="chip translation pending">${esc(t(lang, 'tr.pending'))}</span>`;
+  } else if (translated) {
+    transChip = `<span class="chip translation">${esc(t(lang, 'tr.chip'))}</span>`;
+  }
+  const transError =
+    uiRu && a.translationStatus === 'error' && a.translationError
+      ? `<div class="alert" style="margin-bottom:12px">${esc(t(lang, 'tr.failed', { error: a.translationError }))}</div>`
+      : '';
+
   detailEl.classList.remove('hidden');
   detailBackdropEl.classList.remove('hidden');
   detailEl.innerHTML = `
@@ -661,41 +793,46 @@ function renderDetail(): void {
         <span title="${esc(formatDateTime(a.publishedAt))}">${esc(timeAgo(a.publishedAt))}</span>
         ${a.category && a.category !== 'General' ? `<span class="meta-sep">·</span><span>${esc(a.category)}</span>` : ''}
       </div>
-      <button class="icon-btn" data-action="close-detail" title="Close (Esc)">${icons.x}</button>
+      <button class="icon-btn" data-action="close-detail" title="${esc(t(lang, 'detail.closeTitle'))}">${icons.x}</button>
     </div>
     <div class="detail-body">
-      <h2 class="detail-title">${esc(a.title)}</h2>
+      <h2 class="detail-title">${esc(title)}</h2>
+      ${titleTranslated ? `<div class="detail-orig-title" title="${esc(t(lang, 'tr.originalTitle'))}">${esc(a.title)}</div>` : ''}
       <div class="detail-byline">
-        ${a.author ? `By ${esc(a.author)} · ` : ''}${esc(formatDateTime(a.publishedAt))}
+        ${a.author ? `${esc(t(lang, 'detail.by', { author: a.author }))} · ` : ''}${esc(formatDateTime(a.publishedAt))}
       </div>
       <div class="detail-actions">
-        ${url ? `<button class="btn btn-primary btn-sm" data-action="open-original" data-url="${esc(url)}">${icons.external} Open original</button>` : ''}
-        <button class="btn btn-sm ${a.starred ? 'starred' : ''}" data-action="star" data-id="${esc(a.id)}">${icons.star} ${a.starred ? 'Starred' : 'Star'}</button>
+        ${url ? `<button class="btn btn-primary btn-sm" data-action="open-original" data-url="${esc(url)}">${icons.external} ${esc(t(lang, 'detail.openOriginal'))}</button>` : ''}
+        <button class="btn btn-sm ${a.starred ? 'starred' : ''}" data-action="star" data-id="${esc(a.id)}">${icons.star} ${esc(a.starred ? t(lang, 'detail.starred') : t(lang, 'detail.star'))}</button>
         ${
           a.aiStatus !== 'pending'
-            ? `<button class="btn btn-sm" data-action="summarize" data-id="${esc(a.id)}" data-force="1">${icons.sparkles} ${a.aiStatus === 'done' ? 'Re-summarize' : 'Summarize with AI'}</button>`
+            ? `<button class="btn btn-sm" data-action="summarize" data-id="${esc(a.id)}" data-force="1">${icons.sparkles} ${esc(a.aiStatus === 'done' ? t(lang, 'detail.resummarize') : t(lang, 'detail.summarizeWithAi'))}</button>`
             : ''
         }
       </div>
       ${image ? `<img class="detail-hero-img" src="${esc(image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ''}
+      ${transError}
       ${detailAiPanel(a)}
       <div class="panel">
-        <div class="panel-label">Article text</div>
-        <div class="excerpt">${esc(a.content || a.title)}</div>
+        <div class="panel-head">
+          <div class="panel-label" style="margin-bottom:0">${esc(t(lang, 'detail.articleText'))}</div>
+          ${transChip}
+        </div>
+        <div class="excerpt">${esc(body)}</div>
+        ${
+          showOriginal
+            ? `<details class="original-text"><summary>${esc(t(lang, 'tr.original'))}</summary><div class="excerpt">${esc(a.content)}</div></details>`
+            : ''
+        }
       </div>
       ${
         url
-          ? `<button class="btn btn-sm btn-ghost" data-action="open-original" data-url="${esc(url)}">${icons.external} Read on ${esc(a.sourceName)}</button>`
+          ? `<button class="btn btn-sm btn-ghost" data-action="open-original" data-url="${esc(url)}">${icons.external} ${esc(t(lang, 'detail.readOn', { source: a.sourceName }))}</button>`
           : ''
       }
     </div>`;
-  if (previousSelectedId !== selectedId) {
-    const body = detailEl.querySelector('.detail-body');
-    if (body) body.scrollTop = 0;
-  } else {
-    const body = detailEl.querySelector('.detail-body');
-    if (body && prevScroll > 0) body.scrollTop = prevScroll;
-  }
+  const bodyEl = detailEl.querySelector('.detail-body');
+  if (bodyEl) bodyEl.scrollTop = previousSelectedId === selectedId ? prevScroll : 0;
   previousSelectedId = selectedId;
 }
 
@@ -718,16 +855,17 @@ function activeDigest(): Digest | null {
 }
 
 function digestCardHtml(d: Digest): string {
+  const lang = currentLang();
   const isAi = d.model !== 'local-extractive';
   return `
   <article class="digest-card">
     <h2 class="digest-title">${esc(d.title)}</h2>
     <div class="digest-meta">
-      <span class="chip ${isAi ? 'ai' : 'local'}">${isAi ? `${icons.sparkles} ${esc(d.model)}` : 'Local digest'}</span>
+      <span class="chip ${isAi ? 'ai' : 'local'}">${isAi ? `${icons.sparkles} ${esc(d.model)}` : esc(t(lang, 'digest.localChip'))}</span>
       <span>${esc(formatDateTime(d.createdAt))}</span>
       <span class="meta-sep">·</span>
-      <span>${plural(d.articleIds.length, 'story', 'stories')}</span>
-      <button class="btn btn-sm btn-ghost" style="margin-left:auto" data-action="delete-digest" data-id="${esc(d.id)}" title="Delete digest">${icons.trash} Delete</button>
+      <span>${esc(storiesLabel(lang, d.articleIds.length))}</span>
+      <button class="btn btn-sm btn-ghost" style="margin-left:auto" data-action="delete-digest" data-id="${esc(d.id)}" title="${esc(t(lang, 'digest.deleteTitle'))}">${icons.trash} ${esc(t(lang, 'digest.delete'))}</button>
     </div>
     ${d.intro ? `<p class="digest-intro">${esc(d.intro)}</p>` : ''}
     ${d.sections
@@ -744,9 +882,9 @@ function digestCardHtml(d: Digest): string {
             <div class="digest-sources">
               ${item.articleIds
                 .map((id) => {
-                  const art = state.articles.find((a) => a.id === id);
+                  const art = state.articles.find((x) => x.id === id);
                   if (!art) return '';
-                  return `<button class="source-chip" data-action="open-article" data-id="${esc(art.id)}" title="${esc(art.title)}">${esc(art.sourceName)} · ${esc(timeAgo(art.publishedAt))}</button>`;
+                  return `<button class="source-chip" data-action="open-article" data-id="${esc(art.id)}" title="${esc(displayTitle(art))}">${esc(art.sourceName)} · ${esc(timeAgo(art.publishedAt))}</button>`;
                 })
                 .join('')}
             </div>
@@ -760,6 +898,7 @@ function digestCardHtml(d: Digest): string {
 }
 
 function renderDigestView(): void {
+  const lang = currentLang();
   const active = activeDigest();
   const canGenerate = state.articles.length > 0 && !digestBusy;
   const tabs =
@@ -779,32 +918,37 @@ function renderDigestView(): void {
     bodyHtml = `
       <div class="empty">
         <div class="empty-mark">${icons.sparkles}</div>
-        <h2>No stories to digest yet</h2>
-        <p>Refresh your feeds first. Once Sloyka has stories, it can write a personal briefing grouped by theme.</p>
-        <div class="btn-row"><button class="btn btn-primary" data-action="refresh">${icons.refresh} Fetch stories</button></div>
+        <h2>${esc(t(lang, 'digest.noStories.title'))}</h2>
+        <p>${esc(t(lang, 'digest.noStories.text'))}</p>
+        <div class="btn-row"><button class="btn btn-primary" data-action="refresh">${icons.refresh} ${esc(t(lang, 'empty.fetchStories'))}</button></div>
       </div>`;
   } else {
     bodyHtml = `
       <div class="empty">
         <div class="empty-mark">${icons.sparkles}</div>
-        <h2>No digests yet</h2>
-        <p>Sloyka can read your top ${Math.min(25, state.articles.length)} stories and write a personal briefing — grouped by theme, with links back to every source.</p>
-        <div class="btn-row"><button class="btn btn-primary" data-action="generate-digest" ${digestBusy ? 'disabled' : ''}>${icons.sparkles} ${digestBusy ? 'Writing digest…' : 'Generate digest'}</button></div>
+        <h2>${esc(t(lang, 'digest.empty.title'))}</h2>
+        <p>${esc(t(lang, 'digest.empty.text', { count: Math.min(25, state.articles.length) }))}</p>
+        <div class="btn-row"><button class="btn btn-primary" data-action="generate-digest" ${digestBusy ? 'disabled' : ''}>${icons.sparkles} ${esc(digestBusy ? t(lang, 'digest.writing') : t(lang, 'digest.generate'))}</button></div>
       </div>`;
   }
+
+  const heroDesc = state.settings.hasApiKey
+    ? t(lang, 'digest.heroDescAi', { model: state.settings.model })
+    : t(lang, 'digest.heroDescLocal');
+  const generateLabel = digestBusy
+    ? t(lang, 'digest.writing')
+    : active
+      ? t(lang, 'digest.newDigest')
+      : t(lang, 'digest.generate');
 
   digestViewEl.innerHTML = `
     <div class="digest-wrap">
       <div class="digest-hero">
         <div>
-          <h2>Your personal briefing</h2>
-          <p>${
-            state.settings.hasApiKey
-              ? `DeepSeek (${esc(state.settings.model)}) reads your top stories and writes a briefing shaped by your interests.`
-              : 'No DeepSeek key yet — Sloyka builds a local digest grouped by source. Add a key in Settings for AI-written briefings.'
-          }</p>
+          <h2>${esc(t(lang, 'digest.heroTitle'))}</h2>
+          <p>${esc(heroDesc)}</p>
         </div>
-        <button class="btn btn-primary" data-action="generate-digest" ${canGenerate ? '' : 'disabled'}>${icons.sparkles} ${digestBusy ? 'Writing digest…' : active ? 'New digest' : 'Generate digest'}</button>
+        <button class="btn btn-primary" data-action="generate-digest" ${canGenerate ? '' : 'disabled'}>${icons.sparkles} ${esc(generateLabel)}</button>
       </div>
       ${tabs}
       ${bodyHtml}
@@ -828,7 +972,7 @@ function openSettings(): void {
     model: s.model,
     baseUrl: s.baseUrl,
     interests: s.interests,
-    language: s.language,
+    uiLanguage: s.uiLanguage,
     refreshMinutes: String(s.refreshMinutes),
     maxPerFeed: String(s.maxPerFeed),
     autoSummarize: s.autoSummarize,
@@ -840,39 +984,42 @@ function openSettings(): void {
 }
 
 function settingsHtml(): string {
+  const lang = currentLang();
   const s = state.settings;
   const d = settingsDraft;
   if (!d) return '';
-  const keyPlaceholder = s.hasApiKey ? 'Saved key •••••••• (leave blank to keep)' : 'sk-… from platform.deepseek.com';
+  const keyPlaceholder = s.hasApiKey
+    ? t(lang, 'settings.apiKeyPlaceholderSaved')
+    : t(lang, 'settings.apiKeyPlaceholderNew');
   const keyHint = s.hasApiKey
-    ? 'A DeepSeek API key is stored locally. Enter a new key to replace it, or clear it to run in local mode.'
+    ? t(lang, 'settings.hintSavedKey')
     : appInfo?.hasEnvKey
-      ? 'Using DEEPSEEK_API_KEY from the environment. Enter a key here to store one in Settings instead.'
-      : 'Get a key at platform.deepseek.com. It is stored locally in your Sloyka data folder (file mode 600) and sent only to the API base URL below.';
-  const about = `Sloyka ${appInfo?.version ?? ''} · Data: ${appInfo?.dataDir ?? ''}`;
+      ? t(lang, 'settings.hintEnvKey')
+      : t(lang, 'settings.hintNoKey');
+  const about = `Sloyka ${appInfo?.version ?? ''} · ${t(lang, 'settings.dataDir', { dir: appInfo?.dataDir ?? '' })}`;
   return `
   <div class="modal-backdrop" data-action="dismiss-modal">
-    <div class="modal" role="dialog" aria-modal="true" aria-label="Settings">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="${esc(t(lang, 'settings.title'))}">
       <div class="modal-head">
         <div>
-          <h2>Settings</h2>
-          <p>Connect DeepSeek and tune how Sloyka curates your news.</p>
+          <h2>${esc(t(lang, 'settings.title'))}</h2>
+          <p>${esc(t(lang, 'settings.subtitle'))}</p>
         </div>
-        <button class="icon-btn" data-action="close-modal" title="Close">${icons.x}</button>
+        <button class="icon-btn" data-action="close-modal" title="${esc(t(lang, 'detail.closeTitle'))}">${icons.x}</button>
       </div>
       <div class="modal-body">
-        <div class="settings-section-title">DeepSeek AI</div>
+        <div class="settings-section-title">${esc(t(lang, 'settings.sectionAi'))}</div>
         <div class="field">
-          <label for="set-api-key">API key</label>
+          <label for="set-api-key">${esc(t(lang, 'settings.apiKey'))}</label>
           <div class="key-row">
             <input id="set-api-key" data-draft="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(keyPlaceholder)}" />
-            ${s.hasApiKey ? '<button class="btn btn-sm btn-danger" type="button" data-action="clear-key">Clear</button>' : ''}
+            ${s.hasApiKey ? `<button class="btn btn-sm btn-danger" type="button" data-action="clear-key">${esc(t(lang, 'settings.clear'))}</button>` : ''}
           </div>
           <span class="hint">${esc(keyHint)}</span>
         </div>
         <div class="field-row">
           <div class="field">
-            <label for="set-model">Model</label>
+            <label for="set-model">${esc(t(lang, 'settings.model'))}</label>
             <input id="set-model" data-draft="model" type="text" list="sloyka-models" value="${esc(d.model)}" spellcheck="false" />
             <datalist id="sloyka-models">
               <option value="deepseek-chat"></option>
@@ -880,62 +1027,63 @@ function settingsHtml(): string {
             </datalist>
           </div>
           <div class="field">
-            <label for="set-language">Summary language</label>
-            <select id="set-language" data-draft="language">
-              <option value="auto" ${d.language === 'auto' ? 'selected' : ''}>Match article language</option>
-              <option value="en" ${d.language === 'en' ? 'selected' : ''}>English</option>
-              <option value="ru" ${d.language === 'ru' ? 'selected' : ''}>Русский</option>
+            <label for="set-ui-language">${esc(t(lang, 'settings.interfaceLanguage'))}</label>
+            <select id="set-ui-language" data-draft="uiLanguage">
+              <option value="auto" ${d.uiLanguage === 'auto' ? 'selected' : ''}>${esc(t(lang, 'settings.langAuto'))}</option>
+              <option value="en" ${d.uiLanguage === 'en' ? 'selected' : ''}>${esc(t(lang, 'settings.langEn'))}</option>
+              <option value="ru" ${d.uiLanguage === 'ru' ? 'selected' : ''}>${esc(t(lang, 'settings.langRu'))}</option>
             </select>
+            <span class="hint">${esc(t(lang, 'settings.langHint'))}</span>
           </div>
         </div>
         <div class="field">
-          <label for="set-interests">Your interests</label>
-          <textarea id="set-interests" data-draft="interests" rows="4" placeholder="e.g. AI research, TypeScript, open source, startups, world politics">${esc(d.interests)}</textarea>
-          <span class="hint">Used to rank stories, explain why they matter and shape your digest. Write in plain language.</span>
+          <label for="set-interests">${esc(t(lang, 'settings.interests'))}</label>
+          <textarea id="set-interests" data-draft="interests" rows="4" placeholder="${esc(t(lang, 'settings.interestsPlaceholder'))}">${esc(d.interests)}</textarea>
+          <span class="hint">${esc(t(lang, 'settings.interestsHint'))}</span>
         </div>
         <details class="advanced">
-          <summary>Advanced</summary>
+          <summary>${esc(t(lang, 'settings.advanced'))}</summary>
           <div class="advanced-body">
             <div class="field">
-              <label for="set-base-url">API base URL</label>
+              <label for="set-base-url">${esc(t(lang, 'settings.baseUrl'))}</label>
               <input id="set-base-url" data-draft="baseUrl" type="url" value="${esc(d.baseUrl)}" spellcheck="false" />
-              <span class="hint">OpenAI-compatible endpoint. Default: https://api.deepseek.com</span>
+              <span class="hint">${esc(t(lang, 'settings.baseUrlHint'))}</span>
             </div>
           </div>
         </details>
 
-        <div class="settings-section-title">Refreshing &amp; automation</div>
+        <div class="settings-section-title">${esc(t(lang, 'settings.sectionRefresh'))}</div>
         <div class="field-row-3">
           <div class="field">
-            <label for="set-refresh">Refresh every (min)</label>
+            <label for="set-refresh">${esc(t(lang, 'settings.refreshEvery'))}</label>
             <input id="set-refresh" data-draft="refreshMinutes" type="number" min="0" max="1440" value="${esc(d.refreshMinutes)}" />
-            <span class="hint">0 disables auto-refresh</span>
+            <span class="hint">${esc(t(lang, 'settings.refreshHint'))}</span>
           </div>
           <div class="field">
-            <label for="set-max">Stories per feed</label>
+            <label for="set-max">${esc(t(lang, 'settings.storiesPerFeed'))}</label>
             <input id="set-max" data-draft="maxPerFeed" type="number" min="3" max="100" value="${esc(d.maxPerFeed)}" />
           </div>
           <div class="field">
-            <label for="set-limit">Auto-summaries</label>
+            <label for="set-limit">${esc(t(lang, 'settings.autoSummaries'))}</label>
             <input id="set-limit" data-draft="summarizeLimit" type="number" min="1" max="50" value="${esc(d.summarizeLimit)}" />
-            <span class="hint">Per refresh</span>
+            <span class="hint">${esc(t(lang, 'settings.perRefresh'))}</span>
           </div>
         </div>
         <label class="check">
           <input type="checkbox" data-draft="autoSummarize" ${d.autoSummarize ? 'checked' : ''} />
           <span class="check-text">
-            <span class="check-title">Summarize new stories automatically</span>
-            <span class="check-desc">After each refresh Sloyka reads the newest stories. Without an API key it uses a local extractive summary; with a key, DeepSeek writes the briefing and relevance score.</span>
+            <span class="check-title">${esc(t(lang, 'settings.autoSummarize'))}</span>
+            <span class="check-desc">${esc(t(lang, 'settings.autoSummarizeDesc'))}</span>
           </span>
         </label>
         <div class="test-result" id="test-result"></div>
         <div class="about-line" style="margin-top:12px">${esc(about)}</div>
       </div>
       <div class="modal-foot">
-        <button class="btn" type="button" data-action="test-connection">Test connection</button>
+        <button class="btn" type="button" data-action="test-connection">${esc(t(lang, 'settings.test'))}</button>
         <div class="right">
-          <button class="btn" type="button" data-action="close-modal">Cancel</button>
-          <button class="btn btn-primary" type="button" data-action="save-settings">Save settings</button>
+          <button class="btn" type="button" data-action="close-modal">${esc(t(lang, 'settings.cancel'))}</button>
+          <button class="btn btn-primary" type="button" data-action="save-settings">${esc(t(lang, 'settings.save'))}</button>
         </div>
       </div>
     </div>
@@ -943,38 +1091,39 @@ function settingsHtml(): string {
 }
 
 function openAddSource(): void {
+  const lang = currentLang();
   settingsDraft = null;
   confirmHandler = null;
   modalRootEl.innerHTML = `
   <div class="modal-backdrop" data-action="dismiss-modal">
-    <div class="modal narrow" role="dialog" aria-modal="true" aria-label="Add a source">
+    <div class="modal narrow" role="dialog" aria-modal="true" aria-label="${esc(t(lang, 'addSource.title'))}">
       <div class="modal-head">
         <div>
-          <h2>Add a source</h2>
-          <p>Paste any RSS or Atom feed URL. Sloyka verifies it before adding.</p>
+          <h2>${esc(t(lang, 'addSource.title'))}</h2>
+          <p>${esc(t(lang, 'addSource.subtitle'))}</p>
         </div>
-        <button class="icon-btn" data-action="close-modal" title="Close">${icons.x}</button>
+        <button class="icon-btn" data-action="close-modal" title="${esc(t(lang, 'detail.closeTitle'))}">${icons.x}</button>
       </div>
       <form id="add-source-form" novalidate>
         <div class="modal-body">
           <div class="field">
-            <label for="src-url">Feed URL</label>
+            <label for="src-url">${esc(t(lang, 'addSource.url'))}</label>
             <input id="src-url" name="url" type="url" placeholder="https://example.com/rss.xml" required autocomplete="off" spellcheck="false" />
           </div>
           <div class="field">
-            <label for="src-name">Name <span style="color:var(--dim);font-weight:400">(optional)</span></label>
-            <input id="src-name" name="name" type="text" placeholder="Detected from the feed title" autocomplete="off" />
+            <label for="src-name">${esc(t(lang, 'addSource.name'))} <span style="color:var(--dim);font-weight:400">${esc(t(lang, 'addSource.optional'))}</span></label>
+            <input id="src-name" name="name" type="text" placeholder="${esc(t(lang, 'addSource.namePlaceholder'))}" autocomplete="off" />
           </div>
           <div class="field">
-            <label for="src-cat">Category <span style="color:var(--dim);font-weight:400">(optional)</span></label>
-            <input id="src-cat" name="category" type="text" placeholder="Tech, World, Business…" autocomplete="off" />
+            <label for="src-cat">${esc(t(lang, 'addSource.category'))} <span style="color:var(--dim);font-weight:400">${esc(t(lang, 'addSource.optional'))}</span></label>
+            <input id="src-cat" name="category" type="text" placeholder="${esc(t(lang, 'addSource.categoryPlaceholder'))}" autocomplete="off" />
           </div>
           <div id="add-source-error" class="alert hidden"></div>
         </div>
         <div class="modal-foot">
           <div class="right">
-            <button class="btn" type="button" data-action="close-modal">Cancel</button>
-            <button class="btn btn-primary" type="submit" id="add-source-submit">Add source</button>
+            <button class="btn" type="button" data-action="close-modal">${esc(t(lang, 'settings.cancel'))}</button>
+            <button class="btn btn-primary" type="submit" id="add-source-submit">${esc(t(lang, 'addSource.add'))}</button>
           </div>
         </div>
       </form>
@@ -984,6 +1133,7 @@ function openAddSource(): void {
 }
 
 function openConfirm(title: string, message: string, confirmLabel: string, danger: boolean, onConfirm: () => void | Promise<void>): void {
+  const lang = currentLang();
   confirmHandler = onConfirm;
   settingsDraft = null;
   modalRootEl.innerHTML = `
@@ -994,11 +1144,11 @@ function openConfirm(title: string, message: string, confirmLabel: string, dange
           <h2>${esc(title)}</h2>
           <p>${esc(message)}</p>
         </div>
-        <button class="icon-btn" data-action="close-modal" title="Close">${icons.x}</button>
+        <button class="icon-btn" data-action="close-modal" title="${esc(t(lang, 'detail.closeTitle'))}">${icons.x}</button>
       </div>
       <div class="modal-foot">
         <div class="right">
-          <button class="btn" type="button" data-action="close-modal">Cancel</button>
+          <button class="btn" type="button" data-action="close-modal">${esc(t(lang, 'settings.cancel'))}</button>
           <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" type="button" data-action="confirm-ok">${esc(confirmLabel)}</button>
         </div>
       </div>
@@ -1127,7 +1277,7 @@ async function saveSettings(): Promise<void> {
     model: d.model,
     baseUrl: d.baseUrl,
     interests: d.interests,
-    language: d.language,
+    uiLanguage: d.uiLanguage,
     refreshMinutes: Number(d.refreshMinutes),
     maxPerFeed: Number(d.maxPerFeed),
     summarizeLimit: Number(d.summarizeLimit),
@@ -1138,7 +1288,7 @@ async function saveSettings(): Promise<void> {
     state = await api.updateSettings(patch);
     closeModal();
     renderAll();
-    showToast('success', 'Settings saved');
+    showToast('success', tr('toast.settingsSaved'));
   } catch (err) {
     showToast('error', cleanError(err));
   }
@@ -1149,7 +1299,7 @@ async function testConnection(): Promise<void> {
   const resultEl = modalRootEl.querySelector('#test-result') as HTMLDivElement | null;
   if (!d || !resultEl) return;
   resultEl.className = 'test-result';
-  resultEl.textContent = 'Testing DeepSeek connection…';
+  resultEl.textContent = tr('settings.testing');
   const draft: Partial<Settings> = { model: d.model, baseUrl: d.baseUrl };
   if (d.apiKey.trim()) draft.deepseekApiKey = d.apiKey.trim();
   try {
@@ -1171,15 +1321,29 @@ async function clearApiKey(): Promise<void> {
     const resultEl = modalRootEl.querySelector('#test-result') as HTMLDivElement | null;
     if (resultEl) {
       resultEl.className = 'test-result ok';
-      resultEl.textContent = 'Saved API key cleared — running in local mode.';
+      resultEl.textContent = tr('settings.clearedResult');
     }
-    showToast('info', 'API key cleared');
+    showToast('info', tr('toast.keyCleared'));
+  } catch (err) {
+    showToast('error', cleanError(err));
+  }
+}
+
+async function switchUiLanguage(lang: UiLang): Promise<void> {
+  if (currentLang() === lang && state.settings.uiLanguage === lang) return;
+  try {
+    state = await api.updateSettings({ uiLanguage: lang });
+    renderAll();
+    if (lang === 'ru' && !state.settings.hasApiKey) {
+      showToast('info', tr('toast.ruNoKey'));
+    }
   } catch (err) {
     showToast('error', cleanError(err));
   }
 }
 
 async function submitAddSource(): Promise<void> {
+  const lang = currentLang();
   const form = modalRootEl.querySelector('#add-source-form') as HTMLFormElement | null;
   const errorEl = modalRootEl.querySelector('#add-source-error') as HTMLDivElement | null;
   if (!form || !errorEl) return;
@@ -1190,13 +1354,13 @@ async function submitAddSource(): Promise<void> {
   const url = urlInput.value.trim();
   errorEl.classList.add('hidden');
   if (!url) {
-    errorEl.textContent = 'Please enter a feed URL.';
+    errorEl.textContent = t(lang, 'addSource.urlRequired');
     errorEl.classList.remove('hidden');
     urlInput.focus();
     return;
   }
   submitBtn.disabled = true;
-  submitBtn.textContent = 'Verifying feed…';
+  submitBtn.textContent = t(lang, 'addSource.verifying');
   try {
     await api.addSource({
       url,
@@ -1209,23 +1373,24 @@ async function submitAddSource(): Promise<void> {
     errorEl.textContent = cleanError(err);
     errorEl.classList.remove('hidden');
     submitBtn.disabled = false;
-    submitBtn.textContent = 'Add source';
+    submitBtn.textContent = t(currentLang(), 'addSource.add');
   }
 }
 
 async function removeSource(id: string): Promise<void> {
+  const lang = currentLang();
   const src = state.sources.find((s) => s.id === id);
   if (!src) return;
   openConfirm(
-    'Remove source?',
-    `“${src.name}” and its unstarred stories will be removed from Sloyka. You can add the feed again later.`,
-    'Remove source',
+    t(lang, 'confirm.removeSource.title'),
+    t(lang, 'confirm.removeSource.message', { name: src.name }),
+    t(lang, 'confirm.removeSource.ok'),
     true,
     async () => {
       try {
         await api.removeSource(id);
         await reloadState();
-        showToast('info', `Removed ${src.name}`);
+        showToast('info', tr('toast.sourceRemoved', { name: src.name }));
       } catch (err) {
         showToast('error', cleanError(err));
       }
@@ -1261,6 +1426,7 @@ async function reloadState(): Promise<void> {
 }
 
 function renderAll(): void {
+  applyStaticLabels();
   renderSidebar();
   renderTopbar();
   renderStatusStrip();
@@ -1269,6 +1435,7 @@ function renderAll(): void {
 }
 
 function handleEvent(ev: AppEvent): void {
+  const lang = currentLang();
   switch (ev.type) {
     case 'state-changed':
       void reloadState();
@@ -1295,13 +1462,19 @@ function handleEvent(ev: AppEvent): void {
       renderStatusStrip();
       renderSidebarFooter();
       if (ev.errors > 0 && ev.added === 0) {
-        showToast('error', `Refresh finished with ${plural(ev.errors, 'error', 'errors')} — check the source list.`);
+        showToast('error', t(lang, 'toast.refreshErrorsOnly', { errors: errorsLabel(lang, ev.errors) }));
       } else if (ev.errors > 0) {
-        showToast('info', `${plural(ev.added, 'new story', 'new stories')} · ${plural(ev.errors, 'source', 'sources')} failed`);
+        showToast(
+          'info',
+          t(lang, 'toast.refreshPartial', {
+            added: storiesLabel(lang, ev.added),
+            errors: sourcesLabel(lang, ev.errors),
+          }),
+        );
       } else if (ev.added > 0) {
-        showToast('success', `${plural(ev.added, 'new story', 'new stories')} fetched`);
+        showToast('success', t(lang, 'toast.refreshAdded', { added: storiesLabel(lang, ev.added) }));
       } else {
-        showToast('info', 'Feeds are up to date — no new stories');
+        showToast('info', t(lang, 'toast.refreshUpToDate'));
       }
       break;
     case 'ai-progress':
@@ -1345,6 +1518,11 @@ function handleAction(action: string, el: HTMLElement, event: Event): void {
         renderTopbar();
         renderList();
       }
+      break;
+    }
+    case 'set-ui-lang': {
+      const lang = el.dataset.lang;
+      if (lang === 'en' || lang === 'ru') void switchUiLanguage(lang);
       break;
     }
     case 'refresh':
@@ -1398,7 +1576,14 @@ function handleAction(action: string, el: HTMLElement, event: Event): void {
     case 'delete-digest': {
       const d = state.digests.find((x) => x.id === id);
       if (!d) break;
-      openConfirm('Delete digest?', `“${d.title}” will be removed. Your stories stay untouched.`, 'Delete', true, () => deleteDigest(id));
+      const lang = currentLang();
+      openConfirm(
+        t(lang, 'confirm.deleteDigest.title'),
+        t(lang, 'confirm.deleteDigest.message', { title: d.title }),
+        t(lang, 'confirm.deleteDigest.ok'),
+        true,
+        () => deleteDigest(id),
+      );
       break;
     }
     case 'clear-filters':
@@ -1475,12 +1660,10 @@ function bindEvents(): void {
   detailBackdropEl.addEventListener('click', closeDetail);
 
   modalRootEl.addEventListener('input', (e) => {
-    const target = e.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
-    syncDraft(target);
+    syncDraft(e.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement);
   });
   modalRootEl.addEventListener('change', (e) => {
-    const target = e.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
-    syncDraft(target);
+    syncDraft(e.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement);
   });
 
   document.addEventListener('keydown', (e) => {
@@ -1529,7 +1712,7 @@ async function init(): Promise<void> {
     selectedDigestId = state.digests[0]?.id ?? null;
     renderAll();
   } catch (err) {
-    showToast('error', `Could not load Sloyka state: ${cleanError(err)}`);
+    showToast('error', tr('app.loadError', { error: cleanError(err) }));
   }
 }
 

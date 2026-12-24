@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS: Settings = {
   interests:
     'Artificial intelligence, software engineering, startups, technology, world news, science',
   language: 'auto',
+  uiLanguage: 'auto',
   refreshMinutes: 30,
   maxPerFeed: 25,
   autoSummarize: true,
@@ -91,6 +92,9 @@ export function sanitizeSettings(base: Settings, patch: Partial<Settings>): Sett
   if (typeof patch.interests === 'string') next.interests = patch.interests.trim().slice(0, 4000);
   if (patch.language === 'en' || patch.language === 'ru' || patch.language === 'auto') {
     next.language = patch.language as Language;
+  }
+  if (patch.uiLanguage === 'en' || patch.uiLanguage === 'ru' || patch.uiLanguage === 'auto') {
+    next.uiLanguage = patch.uiLanguage;
   }
   if (patch.refreshMinutes !== undefined) {
     next.refreshMinutes = clampNumber(patch.refreshMinutes, 0, 1440, base.refreshMinutes);

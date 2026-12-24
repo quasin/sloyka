@@ -114,11 +114,15 @@ test('settings are sanitized and clamped', () => {
   assert.equal(next.summarizeLimit, 50);
   assert.equal(next.baseUrl, base.baseUrl);
   assert.equal(next.language, 'ru');
+  assert.equal(next.uiLanguage, 'auto');
   assert.equal(next.interests.length, 4000);
   assert.equal(next.deepseekApiKey, 'sk-test');
   assert.equal(clampNumber('abc', 0, 10, 7), 7);
   assert.equal(clampNumber(0, 0, 1440, 30), 0);
   assert.ok(sanitizeSettings(base, { baseUrl: 'https://proxy.example.com/v1/' }).baseUrl === 'https://proxy.example.com/v1');
+  assert.equal(sanitizeSettings(base, { uiLanguage: 'ru' }).uiLanguage, 'ru');
+  assert.equal(sanitizeSettings(base, { uiLanguage: 'de' as never }).uiLanguage, 'auto');
+  assert.equal(DEFAULT_SETTINGS.uiLanguage, 'auto');
 });
 
 test('state persists to disk with key hidden from serialized snapshot', () => {

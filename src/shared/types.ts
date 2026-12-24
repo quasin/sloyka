@@ -1,3 +1,5 @@
+import type { UiLanguageSetting } from './i18n';
+
 export type AiStatus = 'idle' | 'pending' | 'done' | 'error';
 export type Sentiment = 'positive' | 'negative' | 'neutral' | 'mixed';
 export type Language = 'en' | 'ru' | 'auto';
@@ -28,6 +30,10 @@ export interface Article {
   starred: boolean;
   aiStatus: AiStatus;
   aiError?: string;
+  ruTitle?: string;
+  ruContent?: string;
+  translationStatus?: AiStatus;
+  translationError?: string;
   summary?: string[];
   keyPoints?: string[];
   tags?: string[];
@@ -36,6 +42,8 @@ export interface Article {
   sentiment?: Sentiment;
   category?: string;
   aiModel?: string;
+  /** Language rule used for the AI summary ('ru' = Russian output, 'auto' = match article). */
+  summaryLang?: string;
 }
 
 export interface Settings {
@@ -44,6 +52,7 @@ export interface Settings {
   baseUrl: string;
   interests: string;
   language: Language;
+  uiLanguage: UiLanguageSetting;
   refreshMinutes: number;
   maxPerFeed: number;
   autoSummarize: boolean;

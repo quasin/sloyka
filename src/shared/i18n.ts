@@ -11,6 +11,10 @@ const MESSAGES = {
   'app.brandSub': { en: 'Fresh News · AI', ru: 'Свежие новости · AI' },
   'app.loadError': { en: 'Could not load Sloyka state: {error}', ru: 'Не удалось загрузить данные Sloyka: {error}' },
 
+  'tray.show': { en: 'Show Sloyka', ru: 'Показать Sloyka' },
+  'tray.refresh': { en: 'Refresh feeds', ru: 'Обновить ленты' },
+  'tray.quit': { en: 'Quit', ru: 'Выход' },
+
   'nav.forYou': { en: 'For You', ru: 'Для вас' },
   'nav.all': { en: 'All Articles', ru: 'Все статьи' },
   'nav.starred': { en: 'Starred', ru: 'Избранное' },

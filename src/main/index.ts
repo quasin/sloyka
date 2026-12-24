@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -35,6 +36,7 @@ let refreshing: Promise<FetchResult> | null = null;
 let ranking = false;
 let digesting = false;
 let refreshTimer: NodeJS.Timeout | null = null;
+let tray: Tray | null = null;
 
 const summarizeInFlight = new Map<string, Promise<Article>>();
 const translationInFlight = new Map<string, Promise<void>>();
@@ -89,6 +91,12 @@ function requireArticle(id: string): Article {
   const article = store.getArticle(id);
   if (!article) throw new Error('Article not found');
   return article;
+}
+
+/** Resolve a file from the repo `assets/` folder in dev, or `resources/assets` when packaged. */
+function assetPath(name: string): string {
+  const base = app.isPackaged ? join(process.resourcesPath, 'assets') : join(__dirname, '../../assets');
+  return join(base, name);
 }
 
 function openExternalSafe(rawUrl: string): void {
@@ -442,6 +450,7 @@ function registerIpc(): void {
     store.updateSettings(patch ?? {});
     if (store.state.settings.refreshMinutes !== before) restartScheduler();
     store.flush();
+    refreshTrayMenu();
     emitStateChanged();
     // Switching to (or saving with) the Russian interface: translate recent stories when a key exists.
     const settings = effectiveSettings();
@@ -586,6 +595,73 @@ function registerIpc(): void {
 }
 
 // ---------------------------------------------------------------------------
+// Tray (minimize to tray)
+// ---------------------------------------------------------------------------
+
+function trayImage(): Electron.NativeImage | null {
+  const onMac = process.platform === 'darwin';
+  const file = onMac ? 'trayTemplate.png' : 'tray.png';
+  const full = assetPath(file);
+  if (!existsSync(full)) return null;
+  const image = nativeImage.createFromPath(full);
+  if (image.isEmpty()) return null;
+  if (onMac) image.setTemplateImage(true);
+  return image;
+}
+
+function buildTrayMenu(): Electron.Menu {
+  const lang = uiLang();
+  return Menu.buildFromTemplate([
+    { label: t(lang, 'tray.show'), click: () => showMainWindow() },
+    { label: t(lang, 'tray.refresh'), click: () => void refreshFeeds().catch((err) => console.error('[refresh] tray refresh failed:', err)) },
+    { type: 'separator' },
+    { label: t(lang, 'tray.quit'), click: () => app.quit() },
+  ]);
+}
+
+function refreshTrayMenu(): void {
+  if (tray && !tray.isDestroyed()) tray.setContextMenu(buildTrayMenu());
+}
+
+function ensureTray(): boolean {
+  if (tray && !tray.isDestroyed()) {
+    refreshTrayMenu();
+    return true;
+  }
+  const image = trayImage();
+  if (!image) return false;
+  try {
+    tray = new Tray(image);
+  } catch (err) {
+    console.error('[tray] could not create tray icon:', (err as Error).message);
+    tray = null;
+    return false;
+  }
+  tray.setToolTip(t(uiLang(), 'app.name'));
+  refreshTrayMenu();
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+  return true;
+}
+
+function destroyTray(): void {
+  if (tray && !tray.isDestroyed()) tray.destroy();
+  tray = null;
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+  }
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+  destroyTray();
+}
+
+// ---------------------------------------------------------------------------
 // Window & lifecycle
 // ---------------------------------------------------------------------------
 
@@ -599,6 +675,7 @@ function createWindow(): void {
     backgroundColor: '#12100e',
     title: 'Sloyka — Fresh News',
     autoHideMenuBar: true,
+    icon: process.platform === 'linux' ? assetPath('icon.png') : undefined,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -609,6 +686,16 @@ function createWindow(): void {
   });
 
   mainWindow.once('ready-to-show', () => mainWindow?.show());
+  mainWindow.on('minimize', () => {
+    // Minimizing hides the window to the tray; if the tray is unavailable (no icon/unsupported DE)
+    // the window just minimizes normally.
+    if (!ensureTray()) return;
+    setImmediate(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.restore();
+      mainWindow.hide();
+    });
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -691,10 +778,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    showMainWindow();
   });
 
   app.whenReady().then(() => {
@@ -708,6 +792,7 @@ if (!gotLock) {
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      else showMainWindow();
     });
   });
 
@@ -721,6 +806,7 @@ if (!gotLock) {
     } catch {
       /* ignore */
     }
+    destroyTray();
   });
 }
 

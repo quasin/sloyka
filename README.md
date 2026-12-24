@@ -15,6 +15,8 @@ Built with **Electron + TypeScript + DeepSeek** (OpenAI-compatible chat completi
 - **Local mode** — without an API key Sloyka still works: summaries, tags and a grouped digest are generated locally with an extractive summarizer. Every AI panel is clearly labelled as local vs. DeepSeek.
 - **Reader drawer** — full excerpt, hero image, AI briefing, star, open-original, re-summarize.
 - **Automatic background refresh** — configurable interval (or 0 to turn it off), auto-summarize of new stories (limit per refresh), auto-ranking of new stories when a key is configured.
+- **Minimize to tray** — the window hides to a tray icon with Show / Refresh / Quit actions; click the icon to bring it back.
+- **Installers for Linux, Windows and macOS** — electron-builder config producing AppImage/deb, NSIS installer and dmg/zip (see Building installers).
 - **Search, filters, unread/starred views** — persistent state in a single JSON file.
 - **English and Russian interface** — switch the UI language with the EN/RU toggle in the sidebar footer or in Settings (Auto follows the system locale). The whole interface, dates, plurals, dialogs, toasts and error messages are localized.
 - **Automatic Russian translation** — with the Russian interface and a DeepSeek key, Sloyka translates every news title and article text into Russian, regenerates existing AI summaries in Russian and writes digests in Russian. The original title and text stay available (translated text has an "Оригинал" expander), and translations are cached in state so switching back to English restores the originals instantly.
@@ -73,6 +75,31 @@ Removing the app does not delete this folder; delete it to reset Sloyka.
 | `npm run typecheck` | `tsc --noEmit` (strict) |
 | `npm test` | Unit tests (node:test): store, feed parser, prompts/normalization, translation, i18n/plurals, DeepSeek client against a mock fetch |
 | `npm run test:e2e` | Full Electron E2E with Playwright: local feed server + mock DeepSeek server, English + Russian interface + translation + local mode, screenshots in `e2e/artifacts/` |
+| `npm run icons` | Regenerate app/tray icons in `assets/` from the SVG sources (Inkscape or ImageMagick + Python) |
+| `npm run dist` | Build installers for the current platform into `release/` (electron-builder) |
+| `npm run dist:linux` | Linux AppImage + `.deb` |
+| `npm run dist:win` | Windows NSIS installer (x64) |
+| `npm run dist:mac` | macOS `.dmg` + `.zip` |
+
+## Building installers
+
+Distributions are built with [electron-builder](https://www.electron.build/), configured in the `build` section of `package.json`. Output goes to `release/` (gitignored) as `Sloyka-<version>-<os>-<arch>.<ext>`.
+
+```bash
+npm run dist:linux   # release/Sloyka-0.1.0-linux-x86_64.AppImage, Sloyka-0.1.0-linux-amd64.deb
+npm run dist:win     # release/Sloyka-0.1.0-win-x64.exe (NSIS installer)
+npm run dist:mac     # release/Sloyka-0.1.0-mac-<arch>.dmg / .zip
+```
+
+- **Linux** builds on any Linux host (verified here: AppImage + deb; the deb installs `/usr/share/applications/sloyka.desktop` and hicolor icons).
+- **Windows** installers can be built on Windows, or on Linux with `wine` installed (NSIS needs wine; without it the build stops at `wine process failed ENOENT`). The unpacked app is produced either way in `release/win-unpacked/`.
+- **macOS** builds must run on macOS (`.dmg`/`.zip`, category `public.app-category.news`). No signing/notarization certificate is configured, so builds are unsigned/ad-hoc; sign and notarize before distributing.
+- Bundle contents: `dist/` (main/preload/renderer) + `package.json` in an asar; tray and window icons are shipped via `extraResources` in `resources/assets/`.
+- Icons: `assets/icon.svg` (app icon → `icon.png` 1024, `icon.ico`, `icon.icns`) and `assets/tray*.svg` (tray icons; macOS uses a monochrome template image). Regenerate with `npm run icons`.
+
+## Tray icon
+
+Minimizing the window hides it to the system tray instead of the taskbar (if no tray icon can be created, e.g. an unsupported desktop environment, the window minimizes normally). While hidden, the tray icon's menu offers **Show Sloyka**, **Refresh feeds** and **Quit**; clicking the tray icon (or launching Sloyka a second time) restores the window and removes the tray icon. Menu labels follow the interface language. Closing the window still quits on Windows/Linux (on macOS the app stays in the Dock, as usual).
 
 ## Architecture
 
@@ -80,7 +107,7 @@ Removing the app does not delete this folder; delete it to reset Sloyka.
 src/
   shared/types.ts        Shared data model + typed IPC contract (SloykaApi)
   main/
-    index.ts             App lifecycle, window, IPC handlers, refresh scheduler, AI task orchestration
+    index.ts             App lifecycle, window, tray, IPC handlers, refresh scheduler, AI task orchestration
     store.ts             JSON persistence, dedupe/pruning, settings sanitization
     feeds.ts             RSS/Atom/RDF + OPML parsing, HTML → text, HTTP fetching
     deepseek.ts          OpenAI-compatible chat client: retries, timeouts, JSON extraction, error messages

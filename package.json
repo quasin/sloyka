@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Sloyka - Fresh News / Слойка - Свежие Новости: personal AI news aggregator (Electron + TypeScript + DeepSeek)",
   "main": "dist/main/index.js",
+  "desktopName": "sloyka.desktop",
   "private": true,
   "type": "commonjs",
   "scripts": {
@@ -11,7 +12,12 @@
     "start": "npm run build && electron .",
     "dev": "node scripts/build.mjs --watch",
     "test": "node scripts/build-tests.mjs && node --test dist-tests/",
-    "test:e2e": "npm run build && node e2e/run.mjs"
+    "test:e2e": "npm run build && node e2e/run.mjs",
+    "icons": "bash scripts/make-icons.sh",
+    "dist": "npm run build && electron-builder",
+    "dist:linux": "npm run build && electron-builder --linux",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:mac": "npm run build && electron-builder --mac"
   },
   "repository": {
     "type": "git",
@@ -27,6 +33,76 @@
   ],
   "author": "",
   "license": "MIT",
+  "build": {
+    "appId": "com.quasin.sloyka",
+    "productName": "Sloyka",
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "assets",
+        "to": "assets",
+        "filter": [
+          "icon.png",
+          "tray.png",
+          "tray@2x.png",
+          "trayTemplate.png",
+          "trayTemplate@2x.png"
+        ]
+      }
+    ],
+    "asar": true,
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "assets/icon.png",
+      "category": "News",
+      "syncDesktopName": true,
+      "maintainer": "quasin",
+      "synopsis": "Personal news AI aggregator",
+      "description": "Sloyka - Fresh News: personal AI news aggregator with RSS/Atom feeds and DeepSeek summaries."
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Sloyka",
+      "uninstallDisplayName": "Sloyka"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "assets/icon.icns",
+      "category": "public.app-category.news"
+    },
+    "dmg": {
+      "title": "Sloyka ${version}"
+    }
+  },
   "bugs": {
     "url": "https://github.com/quasin/sloyka/issues"
   },
@@ -34,6 +110,7 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "fast-xml-parser": "^5.12.2",
     "playwright-core": "^1.66.1",

@@ -563,11 +563,10 @@ function renderSidebarFooter(): void {
     modeText = t(lang, 'mode.aiReading', { stories: storiesLabel(lang, aiProgress.pending) });
   }
   const rankTitle = s.hasApiKey ? t(lang, 'mode.aiRankTitleWithKey') : t(lang, 'mode.aiRankTitleNoKey');
-  const modeTitle = s.hasApiKey
-    ? [s.model, appInfo?.version ? `Sloyka ${appInfo.version}` : ''].filter(Boolean).join(' · ')
-    : rankTitle;
+  const modeTitle = s.hasApiKey ? s.model : rankTitle;
   const updateRow = updateFooterHtml(lang);
   const storageSize = storageInfo ? formatBytes(storageInfo.bytes, lang) : '…';
+  const storageText = `${appInfo?.version ? `Sloyka ${appInfo.version} · ` : ''}${t(lang, 'footer.storage', { size: storageSize })}`;
   const storageTitle = t(lang, 'footer.storageTitle', {
     dir: appInfo?.dataDir ?? '',
     files: storageInfo?.files ?? 0,
@@ -592,7 +591,7 @@ function renderSidebarFooter(): void {
         ${icons.settings} ${esc(t(lang, 'mode.settings'))}
       </button>
     </div>
-    <div class="storage-line" title="${esc(storageTitle)}">${esc(t(lang, 'footer.storage', { size: storageSize }))}</div>`;
+    <div class="storage-line" title="${esc(storageTitle)}">${esc(storageText)}</div>`;
 }
 
 function renderSidebar(): void {
@@ -1209,7 +1208,7 @@ function settingsHtml(): string {
     : appInfo?.hasEnvKey
       ? t(lang, 'settings.hintEnvKey')
       : t(lang, 'settings.hintNoKey');
-  const about = `Sloyka ${appInfo?.version ?? ''} · ${t(lang, 'settings.dataDir', { dir: appInfo?.dataDir ?? '' })}`;
+  const about = t(lang, 'settings.dataDir', { dir: appInfo?.dataDir ?? '' });
   return `
   <div class="modal-backdrop" data-action="dismiss-modal">
     <div class="modal" role="dialog" aria-modal="true" aria-label="${esc(t(lang, 'settings.title'))}">
@@ -1283,7 +1282,6 @@ function settingsHtml(): string {
         <div class="field">
           <div class="update-settings-row">
             <div>
-              <div class="update-version">${esc(t(lang, 'settings.currentVersion', { version: appInfo?.version ?? '' }))}</div>
               <span class="hint" id="update-status-line">${esc(updateStatusText(lang) || t(lang, 'update.sectionHint'))}</span>
             </div>
             <button class="btn btn-sm" type="button" id="btn-check-updates" data-action="check-updates" ${updateStatus.state === 'checking' || updateStatus.state === 'downloading' ? 'disabled' : ''}>${esc(updateStatus.state === 'checking' ? t(lang, 'update.checking') : t(lang, 'update.check'))}</button>

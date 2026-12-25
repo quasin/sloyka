@@ -290,7 +290,6 @@ const MESSAGES = {
   },
   'settings.dataDir': { en: 'Data: {dir}', ru: 'Данные: {dir}' },
   'settings.sectionUpdates': { en: 'Updates', ru: 'Обновления' },
-  'settings.currentVersion': { en: 'Version {version}', ru: 'Версия {version}' },
 
   'update.check': { en: 'Check for updates', ru: 'Проверить обновления' },
   'update.checking': { en: 'Checking for updates…', ru: 'Проверяем обновления…' },

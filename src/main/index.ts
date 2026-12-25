@@ -872,7 +872,7 @@ function buildMenu(): void {
             void dialog.showMessageBox({
               type: 'info',
               title: 'Sloyka — Fresh News',
-              message: `Sloyka ${app.getVersion()}`,
+              message: 'Sloyka — Fresh News',
               detail: 'Personal news AI aggregator\nElectron + TypeScript + DeepSeek\n\nData folder: ' + dataDir,
             });
           },
@@ -892,7 +892,7 @@ function buildMenu(): void {
               void dialog.showMessageBox({
                 type: res.state === 'error' ? 'error' : 'info',
                 title: t(lang, 'update.check'),
-                message: `Sloyka ${app.getVersion()}`,
+                message: 'Sloyka — Fresh News',
                 detail,
               });
             });

@@ -19,6 +19,7 @@ import type {
   Settings,
   SloykaApi,
   Source,
+  StorageInfo,
   UpdateStatus,
 } from '../shared/types';
 
@@ -40,7 +41,6 @@ interface SettingsDraft {
   interests: string;
   uiLanguage: UiLanguageSetting;
   refreshMinutes: string;
-  maxPerFeed: string;
   autoSummarize: boolean;
 }
 
@@ -86,7 +86,6 @@ const EMPTY_SETTINGS: Settings & { hasApiKey: boolean } = {
   language: 'auto',
   uiLanguage: 'auto',
   refreshMinutes: 30,
-  maxPerFeed: 25,
   autoSummarize: true,
   hasApiKey: false,
 };
@@ -114,6 +113,7 @@ let selectedDigestId: string | null = null;
 let digestBusy = false;
 let rankingBusy = false;
 let balance: BalanceResult | null = null;
+let storageInfo: StorageInfo | null = null;
 let settingsDraft: SettingsDraft | null = null;
 let confirmHandler: (() => void | Promise<void>) | null = null;
 let reloading = false;
@@ -438,6 +438,33 @@ async function refreshBalance(): Promise<void> {
   renderSidebarFooter();
 }
 
+function formatBytes(bytes: number, lang: UiLang): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  const ru = lang === 'ru';
+  if (bytes < 1024) return `${Math.round(bytes)} ${ru ? 'Б' : 'B'}`;
+  const units = ru ? ['КБ', 'МБ', 'ГБ', 'ТБ'] : ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  const text = value >= 100 ? String(Math.round(value)) : value.toFixed(1).replace(/\.0$/, '');
+  return `${text} ${units[unit]}`;
+}
+
+async function refreshStorageInfo(): Promise<void> {
+  try {
+    const info = await api.getStorageInfo();
+    if (info.bytes !== storageInfo?.bytes || info.files !== storageInfo?.files) {
+      storageInfo = info;
+      renderSidebarFooter();
+    }
+  } catch {
+    /* keep the previous value */
+  }
+}
+
 function updateStatusText(lang: UiLang): string {
   const u = updateStatus;
   switch (u.state) {
@@ -540,6 +567,11 @@ function renderSidebarFooter(): void {
     ? [s.model, appInfo?.version ? `Sloyka ${appInfo.version}` : ''].filter(Boolean).join(' · ')
     : rankTitle;
   const updateRow = updateFooterHtml(lang);
+  const storageSize = storageInfo ? formatBytes(storageInfo.bytes, lang) : '…';
+  const storageTitle = t(lang, 'footer.storageTitle', {
+    dir: appInfo?.dataDir ?? '',
+    files: storageInfo?.files ?? 0,
+  });
   footerEl.innerHTML = `
     <div class="footer-top">
       <div class="ai-mode ${modeClass}" title="${esc(modeTitle)}">
@@ -559,7 +591,8 @@ function renderSidebarFooter(): void {
       <button class="btn btn-sm" style="flex:1;justify-content:center" data-action="settings" title="${esc(t(lang, 'mode.settingsTitle'))}">
         ${icons.settings} ${esc(t(lang, 'mode.settings'))}
       </button>
-    </div>`;
+    </div>
+    <div class="storage-line" title="${esc(storageTitle)}">${esc(t(lang, 'footer.storage', { size: storageSize }))}</div>`;
 }
 
 function renderSidebar(): void {
@@ -1156,7 +1189,6 @@ function openSettings(): void {
     interests: s.interests,
     uiLanguage: s.uiLanguage,
     refreshMinutes: String(s.refreshMinutes),
-    maxPerFeed: String(s.maxPerFeed),
     autoSummarize: s.autoSummarize,
   };
   confirmHandler = null;
@@ -1234,16 +1266,10 @@ function settingsHtml(): string {
         </details>
 
         <div class="settings-section-title">${esc(t(lang, 'settings.sectionRefresh'))}</div>
-        <div class="field-row">
-          <div class="field">
-            <label for="set-refresh">${esc(t(lang, 'settings.refreshEvery'))}</label>
-            <input id="set-refresh" data-draft="refreshMinutes" type="number" min="0" max="1440" value="${esc(d.refreshMinutes)}" />
-            <span class="hint">${esc(t(lang, 'settings.refreshHint'))}</span>
-          </div>
-          <div class="field">
-            <label for="set-max">${esc(t(lang, 'settings.storiesPerFeed'))}</label>
-            <input id="set-max" data-draft="maxPerFeed" type="number" min="3" max="100" value="${esc(d.maxPerFeed)}" />
-          </div>
+        <div class="field">
+          <label for="set-refresh">${esc(t(lang, 'settings.refreshEvery'))}</label>
+          <input id="set-refresh" data-draft="refreshMinutes" type="number" min="0" max="1440" value="${esc(d.refreshMinutes)}" />
+          <span class="hint">${esc(t(lang, 'settings.refreshHint'))}</span>
         </div>
         <label class="check">
           <input type="checkbox" data-draft="autoSummarize" ${d.autoSummarize ? 'checked' : ''} />
@@ -1630,7 +1656,6 @@ async function saveSettings(): Promise<void> {
     interests: d.interests,
     uiLanguage: d.uiLanguage,
     refreshMinutes: Number(d.refreshMinutes),
-    maxPerFeed: Number(d.maxPerFeed),
     autoSummarize: d.autoSummarize,
   };
   if (d.apiKey.trim()) patch.deepseekApiKey = d.apiKey.trim();
@@ -1769,6 +1794,7 @@ async function reloadState(): Promise<void> {
       selectedDigestId = state.digests[0]?.id ?? null;
     }
     renderAll();
+    void refreshStorageInfo();
   } catch (err) {
     showToast('error', cleanError(err));
   } finally {
@@ -2103,6 +2129,7 @@ function syncDraft(target: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEl
 function refreshRelativeTimes(): void {
   renderTopbar();
   renderSources();
+  void refreshStorageInfo();
   document.querySelectorAll<HTMLElement>('[data-rel-time]').forEach((el) => {
     const ts = Number(el.dataset.relTime);
     if (Number.isFinite(ts)) el.textContent = timeAgo(ts);
@@ -2119,6 +2146,7 @@ async function init(): Promise<void> {
     selectedDigestId = state.digests[0]?.id ?? null;
     renderAll();
     void refreshBalance();
+    void refreshStorageInfo();
     setInterval(refreshRelativeTimes, 30_000);
   } catch (err) {
     showToast('error', tr('app.loadError', { error: cleanError(err) }));

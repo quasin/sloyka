@@ -54,7 +54,6 @@ export interface Settings {
   language: Language;
   uiLanguage: UiLanguageSetting;
   refreshMinutes: number;
-  maxPerFeed: number;
   autoSummarize: boolean;
 }
 
@@ -125,11 +124,17 @@ export interface BalanceResult {
   message?: string;
 }
 
+export interface StorageInfo {
+  bytes: number;
+  files: number;
+}
+
 export const IPC = {
   getState: 'state:get',
   updateSettings: 'settings:update',
   testConnection: 'settings:test',
   getBalance: 'ai:balance',
+  getStorageInfo: 'storage:info',
   addSource: 'sources:add',
   removeSource: 'sources:remove',
   toggleSource: 'sources:toggle',
@@ -180,6 +185,7 @@ export interface SloykaApi {
   updateSettings(patch: Partial<Settings>): Promise<SerializedState>;
   testConnection(draft?: Partial<Settings>): Promise<ConnectionResult>;
   getBalance(): Promise<BalanceResult>;
+  getStorageInfo(): Promise<StorageInfo>;
   addSource(input: SourceInput): Promise<Source>;
   removeSource(id: string): Promise<void>;
   toggleSource(id: string, enabled?: boolean): Promise<Source>;

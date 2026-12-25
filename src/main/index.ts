@@ -31,6 +31,7 @@ import {
   type Settings,
   type Source,
   type SourceInput,
+  type StorageInfo,
 } from '../shared/types';
 
 let mainWindow: BrowserWindow | null = null;
@@ -132,11 +133,11 @@ function refreshFeeds(): Promise<FetchResult> {
   return refreshing;
 }
 
-async function fetchIntoStore(source: Source, maxPerFeed: number): Promise<{ added: number; error?: string }> {
+async function fetchIntoStore(source: Source): Promise<{ added: number; error?: string }> {
   let added = 0;
   let error: string | undefined;
   try {
-    const feed = await fetchFeed(source.url, { maxItems: maxPerFeed });
+    const feed = await fetchFeed(source.url);
     const now = Date.now();
     const articles: Article[] = feed.items.map((item) => {
       const link = item.link || source.url;
@@ -165,7 +166,6 @@ async function fetchIntoStore(source: Source, maxPerFeed: number): Promise<{ add
 }
 
 async function doRefreshFeeds(): Promise<FetchResult> {
-  const settings = effectiveSettings();
   const sources = store.state.sources.filter((s) => s.enabled);
   const result: FetchResult = { added: 0, errors: 0, perSource: [] };
   if (sources.length === 0) {
@@ -177,7 +177,7 @@ async function doRefreshFeeds(): Promise<FetchResult> {
   let done = 0;
   await Promise.all(
     sources.map(async (source) => {
-      const { added, error } = await fetchIntoStore(source, settings.maxPerFeed);
+      const { added, error } = await fetchIntoStore(source);
       if (error) result.errors++;
       result.added += added;
       result.perSource.push({ sourceId: source.id, name: source.name, added, error });
@@ -216,10 +216,9 @@ async function refreshSingleSource(sourceId: string): Promise<FetchResult> {
     };
   }
 
-  const settings = effectiveSettings();
   const result: FetchResult = { added: 0, errors: 0, perSource: [] };
   broadcast({ type: 'refresh-start', sources: 1 });
-  const { added, error } = await fetchIntoStore(source, settings.maxPerFeed);
+  const { added, error } = await fetchIntoStore(source);
   if (error) result.errors++;
   result.added = added;
   result.perSource.push({ sourceId: source.id, name: source.name, added, error });
@@ -635,7 +634,6 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.fetchFeeds, () => refreshFeeds());
-
   ipcMain.handle(IPC.refreshSource, (_e, id: string) => refreshSingleSource(id));
 
   ipcMain.handle(IPC.summarizeArticle, (_e, id: string, force?: boolean) => summarizeArticle(id, Boolean(force)));
@@ -694,6 +692,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.getUpdateStatus, () => getUpdateStatus());
   ipcMain.handle(IPC.checkUpdates, () => checkForUpdates());
   ipcMain.handle(IPC.installUpdate, () => installUpdate());
+  ipcMain.handle(IPC.getStorageInfo, (): StorageInfo => store.storageInfo());
 }
 
 // ---------------------------------------------------------------------------

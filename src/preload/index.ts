@@ -6,6 +6,7 @@ const api: SloykaApi = {
   updateSettings: (patch) => ipcRenderer.invoke(IPC.updateSettings, patch),
   testConnection: (draft) => ipcRenderer.invoke(IPC.testConnection, draft),
   getBalance: () => ipcRenderer.invoke(IPC.getBalance),
+  getStorageInfo: () => ipcRenderer.invoke(IPC.getStorageInfo),
   addSource: (input) => ipcRenderer.invoke(IPC.addSource, input),
   removeSource: (id) => ipcRenderer.invoke(IPC.removeSource, id),
   toggleSource: (id, enabled) => ipcRenderer.invoke(IPC.toggleSource, id, enabled),

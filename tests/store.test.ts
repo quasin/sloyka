@@ -94,6 +94,28 @@ test('upsertArticles dedupes, preserves user/AI state and reports newly added', 
   assert.deepEqual(stored.summary, ['AI summary']);
 });
 
+test('upsertArticles keeps every article (no storage cap)', () => {
+  const store = new Store(tempDir());
+  const batch: Article[] = [];
+  for (let i = 0; i < 1600; i++) {
+    batch.push(sampleArticle({ id: `art_${i}`, link: `https://example.com/news/${i}`, title: `Story ${i}` }));
+  }
+  store.upsertArticles(batch);
+  assert.equal(store.state.articles.length, 1600);
+});
+
+test('storageInfo reports state file sizes and ignores unrelated files', () => {
+  const dir = tempDir();
+  const store = new Store(dir);
+  store.addSource({ name: 'Mine', url: 'https://mine.example/rss' });
+  store.flush();
+  writeFileSync(join(dir, 'state.json.corrupt-123'), 'x'.repeat(100));
+  writeFileSync(join(dir, 'unrelated.txt'), 'y'.repeat(50));
+  const info = store.storageInfo();
+  assert.equal(info.files, 2);
+  assert.equal(info.bytes, statSync(join(dir, 'state.json')).size + 100);
+});
+
 test('removeSource drops unstarred articles but keeps starred ones', () => {
   const store = new Store(tempDir());
   const src = store.addSource({ name: 'Mine', url: 'https://mine.example/rss' });
@@ -111,14 +133,12 @@ test('settings are sanitized and clamped', () => {
   const base = { ...DEFAULT_SETTINGS };
   const next = sanitizeSettings(base, {
     refreshMinutes: 99999,
-    maxPerFeed: 1,
     baseUrl: 'javascript:alert(1)',
     language: 'ru',
     interests: 'x'.repeat(9000),
     deepseekApiKey: '  sk-test  ',
   });
   assert.equal(next.refreshMinutes, 1440);
-  assert.equal(next.maxPerFeed, 3);
   assert.equal(next.baseUrl, base.baseUrl);
   assert.equal(next.language, 'ru');
   assert.equal(next.uiLanguage, 'auto');

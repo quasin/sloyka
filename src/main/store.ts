@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import type {
   Article,
   Digest,
@@ -10,6 +10,7 @@ import type {
   Source,
   SourceInput,
   State,
+  StorageInfo,
 } from '../shared/types';
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -21,7 +22,6 @@ export const DEFAULT_SETTINGS: Settings = {
   language: 'auto',
   uiLanguage: 'auto',
   refreshMinutes: 30,
-  maxPerFeed: 25,
   autoSummarize: true,
 };
 
@@ -40,7 +40,6 @@ export const PRESET_SOURCES: PresetSource[] = [
   { name: 'Meduza', url: 'https://meduza.io/rss/all', category: 'World' },
 ];
 
-export const MAX_ARTICLES = 1500;
 export const MAX_DIGESTS = 30;
 
 export function sourceIdFor(url: string): string {
@@ -115,9 +114,6 @@ export function sanitizeSettings(base: Settings, patch: Partial<Settings>): Sett
   }
   if (patch.refreshMinutes !== undefined) {
     next.refreshMinutes = clampNumber(patch.refreshMinutes, 0, 1440, base.refreshMinutes);
-  }
-  if (patch.maxPerFeed !== undefined) {
-    next.maxPerFeed = clampNumber(patch.maxPerFeed, 3, 100, base.maxPerFeed);
   }
   if (patch.autoSummarize !== undefined) next.autoSummarize = Boolean(patch.autoSummarize);
   return next;
@@ -306,17 +302,33 @@ export class Store {
       this.state.articles.push(fresh);
       added.push(fresh);
     }
-    if (this.state.articles.length > MAX_ARTICLES) {
-      const keep = new Set(
-        [...this.state.articles]
-          .sort((a, b) => Number(b.starred) - Number(a.starred) || b.publishedAt - a.publishedAt)
-          .slice(0, MAX_ARTICLES)
-          .map((a) => a.id),
-      );
-      this.state.articles = this.state.articles.filter((a) => keep.has(a.id));
-    }
     if (added.length) this.scheduleSave();
     return added;
+  }
+
+  /** Total size/count of the app's state files (main state plus corrupt backups). */
+  storageInfo(): StorageInfo {
+    const dir = dirname(this.filePath);
+    const prefix = basename(this.filePath);
+    let bytes = 0;
+    let files = 0;
+    try {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.startsWith(prefix)) continue;
+        try {
+          const st = statSync(join(dir, entry.name));
+          if (st.isFile()) {
+            bytes += st.size;
+            files++;
+          }
+        } catch {
+          /* skip unreadable/vanished file */
+        }
+      }
+    } catch {
+      /* directory unreadable */
+    }
+    return { bytes, files };
   }
 
   getArticle(id: string): Article | undefined {

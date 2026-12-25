@@ -551,6 +551,16 @@ textarea {
   justify-content: center;
 }
 
+.storage-line {
+  font-size: 11px;
+  color: var(--dim);
+  text-align: left;
+  padding: 0 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .main {
   flex: 1;
   min-width: 0;

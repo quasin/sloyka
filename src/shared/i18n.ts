@@ -72,6 +72,11 @@ const MESSAGES = {
   },
   'mode.settings': { en: 'Settings', ru: 'Настройки' },
   'mode.settingsTitle': { en: 'Settings', ru: 'Настройки' },
+  'footer.storage': { en: 'Data: {size}', ru: 'Данные: {size}' },
+  'footer.storageTitle': {
+    en: 'Sloyka data files: {files} · {dir}',
+    ru: 'Файлы данных Sloyka: {files} · {dir}',
+  },
   'lang.title': { en: 'Interface language', ru: 'Язык интерфейса' },
 
   'topbar.searchPlaceholder': { en: 'Search articles…', ru: 'Поиск по новостям…' },
@@ -270,7 +275,6 @@ const MESSAGES = {
   'settings.sectionRefresh': { en: 'Refreshing & automation', ru: 'Обновление и автоматизация' },
   'settings.refreshEvery': { en: 'Refresh every (min)', ru: 'Обновлять каждые (мин)' },
   'settings.refreshHint': { en: '0 disables auto-refresh', ru: '0 — автообновление выключено' },
-  'settings.storiesPerFeed': { en: 'Stories per feed', ru: 'Новостей с ленты' },
   'settings.autoSummarize': { en: 'Summarize new stories automatically', ru: 'Автоматически резюмировать новые новости' },
   'settings.autoSummarizeDesc': {
     en: 'After each refresh Sloyka scores every story for relevance, then automatically summarizes every unsummarized story with DeepSeek (or a local extractive summary when no API key is set).',

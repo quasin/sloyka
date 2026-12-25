@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  AUTO_SUMMARY_MIN_RELEVANCE,
   analyzeArticleWithAi,
   buildAnalyzePrompt,
   buildTranslatePrompt,
@@ -31,7 +30,6 @@ const settings: Settings = {
   refreshMinutes: 30,
   maxPerFeed: 25,
   autoSummarize: true,
-  summarizeLimit: 8,
 };
 
 const chatCfg: DeepSeekConfig = {
@@ -341,10 +339,6 @@ test('translateArticleWithAi skips Russian news without calling the API', async 
   const result = await translateArticleWithAi(article, { ...settings, language: 'ru' as const }, { fetchImpl: impl });
   assert.deepEqual(result, { title: article.title, content: article.content });
   assert.equal(calls.length, 0);
-});
-
-test('auto-summary cutoff excludes scores up to 69', () => {
-  assert.equal(AUTO_SUMMARY_MIN_RELEVANCE, 70);
 });
 
 test('translateArticleWithAi returns translated title and content', async () => {

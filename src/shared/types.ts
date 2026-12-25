@@ -56,7 +56,6 @@ export interface Settings {
   refreshMinutes: number;
   maxPerFeed: number;
   autoSummarize: boolean;
-  summarizeLimit: number;
 }
 
 export interface DigestItem {

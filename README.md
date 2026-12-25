@@ -145,7 +145,7 @@ Localization & translation flow: `settings.uiLanguage` is `auto | en | ru`; both
 - the renderer shows `ruTitle`/`ruContent` when the UI is Russian (falling back to the original while translation is pending or unavailable), with a translation chip, an error note, and a collapsible original text;
 - without an API key nothing is translated and the original text is shown.
 
-Refresh: enabled sources fetched in parallel (20 s timeout, per-feed limit) → new items deduped and stored → `postRefreshAi` batch-ranks unranked stories when an API key is present, then queues DeepSeek summaries only for unsummarized stories rated above 69/100 (`AUTO_SUMMARY_MIN_RELEVANCE`, highest score first, up to `summarizeLimit`). Without a key it queues local extractive summaries for the newest `summarizeLimit` stories.
+Refresh: enabled sources fetched in parallel (20 s timeout, per-feed limit) → new items deduped and stored → `postRefreshAi` batch-ranks every unranked story (all pages of 50) when an API key is present, then auto-summarizes every `idle` story with DeepSeek (three at a time, newest first). Without a key it assigns local heuristic relevance scores and queues local extractive summaries for every `idle` story; saving settings also triggers this pass.
 
 DeepSeek integration details:
 

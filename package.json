@@ -1,6 +1,6 @@
 {
   "name": "sloyka",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Sloyka - Fresh News / Слойка - Свежие Новости: personal AI news aggregator (Electron + TypeScript + DeepSeek)",
   "main": "dist/main/index.js",
   "desktopName": "sloyka.desktop",

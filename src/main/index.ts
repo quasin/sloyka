@@ -3,7 +3,6 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  AUTO_SUMMARY_MIN_RELEVANCE,
   analyzeArticleWithAi,
   fetchDeepSeekBalance,
   generateDigestWithAi,
@@ -38,7 +37,6 @@ let mainWindow: BrowserWindow | null = null;
 let store: Store;
 let dataDir = '';
 let refreshing: Promise<FetchResult> | null = null;
-let ranking = false;
 let digesting = false;
 let refreshTimer: NodeJS.Timeout | null = null;
 let tray: Tray | null = null;
@@ -48,6 +46,11 @@ const translationInFlight = new Map<string, Promise<void>>();
 const aiPending = new Set<string>();
 let aiBatchTotal = 0;
 let aiBatchDone = 0;
+let postAiRunning = false;
+let postAiQueued = false;
+
+const RANK_BATCH_SIZE = 50;
+const AI_SUMMARY_CONCURRENCY = 3;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -236,46 +239,71 @@ async function refreshSingleSource(sourceId: string): Promise<FetchResult> {
 }
 
 async function postRefreshAi(): Promise<void> {
+  if (postAiRunning) {
+    postAiQueued = true;
+    return;
+  }
+  postAiRunning = true;
+  try {
+    do {
+      postAiQueued = false;
+      await runPostRefreshAi();
+    } while (postAiQueued);
+  } finally {
+    postAiRunning = false;
+  }
+}
+
+async function runPostRefreshAi(): Promise<void> {
   const settings = effectiveSettings();
   const hasKey = settings.deepseekApiKey.length > 0;
 
-  // Rank first so auto-summaries can be limited to stories above the relevance cutoff.
-  if (hasKey && !ranking) {
+  // Score every unranked story so all cards show a relevance value.
+  if (hasKey) {
     const unranked = [...store.state.articles]
       .filter((a) => typeof a.relevance !== 'number')
       .sort((a, b) => b.publishedAt - a.publishedAt)
-      .slice(0, 40);
-    if (unranked.length > 0) {
+      .map((a) => a.id);
+    for (let i = 0; i < unranked.length; i += RANK_BATCH_SIZE) {
       try {
-        await rankArticles(unranked.map((a) => a.id), false);
+        await rankArticles(unranked.slice(i, i + RANK_BATCH_SIZE), false);
       } catch (err) {
         console.error('[ai] auto-rank failed:', (err as Error).message);
+        break;
       }
     }
-  }
-
-  if (settings.autoSummarize) {
-    const candidates = hasKey
-      ? [...store.state.articles]
-          .filter(
-            (a) =>
-              a.aiStatus === 'idle' &&
-              typeof a.relevance === 'number' &&
-              a.relevance >= AUTO_SUMMARY_MIN_RELEVANCE,
-          )
-          .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0) || b.publishedAt - a.publishedAt)
-          .slice(0, settings.summarizeLimit)
-      : [...store.state.articles]
-          .filter((a) => a.aiStatus === 'idle')
-          .sort((a, b) => b.publishedAt - a.publishedAt)
-          .slice(0, settings.summarizeLimit);
-    for (const art of candidates) {
-      scheduleSummarize(art.id, false);
+  } else {
+    // Local mode: estimate relevance from the interest profile without an API call.
+    let changed = false;
+    for (const art of store.state.articles) {
+      if (typeof art.relevance !== 'number') {
+        art.relevance = localAnalyze(art, settings).relevance;
+        changed = true;
+      }
+    }
+    if (changed) {
+      store.scheduleSave();
+      emitStateChanged();
     }
   }
 
   if (hasKey && uiLang() === 'ru') {
     translateRecentMissing(12);
+  }
+
+  // Summarize every story that has not been analyzed yet, newest first, a few at a time.
+  if (settings.autoSummarize) {
+    const queue = [...store.state.articles]
+      .filter((a) => a.aiStatus === 'idle')
+      .sort((a, b) => b.publishedAt - a.publishedAt);
+    const worker = async (): Promise<void> => {
+      for (let art = queue.shift(); art; art = queue.shift()) {
+        if (!effectiveSettings().autoSummarize) return;
+        await scheduleSummarize(art.id, false);
+      }
+    };
+    const workers = Math.min(AI_SUMMARY_CONCURRENCY, queue.length);
+    await Promise.all(Array.from({ length: workers }, () => worker()));
   }
 }
 
@@ -422,24 +450,19 @@ async function rankArticles(ids: string[], onlyUnranked: boolean): Promise<{ upd
     .slice(0, 50);
   if (targets.length === 0) return { updated: 0 };
 
-  ranking = true;
-  try {
-    const scores = await rankArticlesWithAi(targets, settings);
-    let updated = 0;
-    for (const [id, score] of scores) {
-      const art = store.getArticle(id);
-      if (!art) continue;
-      art.relevance = score.relevance;
-      if (score.tags.length) art.tags = score.tags;
-      if (score.category) art.category = score.category;
-      updated++;
-    }
-    store.scheduleSave();
-    emitStateChanged();
-    return { updated };
-  } finally {
-    ranking = false;
+  const scores = await rankArticlesWithAi(targets, settings);
+  let updated = 0;
+  for (const [id, score] of scores) {
+    const art = store.getArticle(id);
+    if (!art) continue;
+    art.relevance = score.relevance;
+    if (score.tags.length) art.tags = score.tags;
+    if (score.category) art.category = score.category;
+    updated++;
   }
+  store.scheduleSave();
+  emitStateChanged();
+  return { updated };
 }
 
 async function generateDigest(): Promise<Digest> {
@@ -519,6 +542,8 @@ function registerIpc(): void {
       translateRecentMissing(15);
       refreshRussianSummaries(12);
     }
+    // Apply saved key / interests / auto-summarize to stories that are still unranked or unsummarized.
+    void postRefreshAi();
     return serialize();
   });
 

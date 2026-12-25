@@ -23,7 +23,6 @@ export const DEFAULT_SETTINGS: Settings = {
   refreshMinutes: 30,
   maxPerFeed: 25,
   autoSummarize: true,
-  summarizeLimit: 8,
 };
 
 interface PresetSource {
@@ -103,9 +102,6 @@ export function sanitizeSettings(base: Settings, patch: Partial<Settings>): Sett
     next.maxPerFeed = clampNumber(patch.maxPerFeed, 3, 100, base.maxPerFeed);
   }
   if (patch.autoSummarize !== undefined) next.autoSummarize = Boolean(patch.autoSummarize);
-  if (patch.summarizeLimit !== undefined) {
-    next.summarizeLimit = clampNumber(patch.summarizeLimit, 1, 50, base.summarizeLimit);
-  }
   return next;
 }
 

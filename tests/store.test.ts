@@ -103,7 +103,6 @@ test('settings are sanitized and clamped', () => {
   const next = sanitizeSettings(base, {
     refreshMinutes: 99999,
     maxPerFeed: 1,
-    summarizeLimit: 500,
     baseUrl: 'javascript:alert(1)',
     language: 'ru',
     interests: 'x'.repeat(9000),
@@ -111,7 +110,6 @@ test('settings are sanitized and clamped', () => {
   });
   assert.equal(next.refreshMinutes, 1440);
   assert.equal(next.maxPerFeed, 3);
-  assert.equal(next.summarizeLimit, 50);
   assert.equal(next.baseUrl, base.baseUrl);
   assert.equal(next.language, 'ru');
   assert.equal(next.uiLanguage, 'auto');

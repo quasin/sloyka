@@ -43,9 +43,6 @@ export interface TranslationResult {
   content: string;
 }
 
-/** Auto-summaries only run for stories scored at or above this relevance (i.e. above 69). */
-export const AUTO_SUMMARY_MIN_RELEVANCE = 70;
-
 const CYRILLIC_RE = /[\u0400-\u04FF]/;
 
 /** True when the text is predominantly written in Cyrillic (Russian-language news). */

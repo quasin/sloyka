@@ -41,7 +41,6 @@ interface SettingsDraft {
   refreshMinutes: string;
   maxPerFeed: string;
   autoSummarize: boolean;
-  summarizeLimit: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -88,7 +87,6 @@ const EMPTY_SETTINGS: Settings & { hasApiKey: boolean } = {
   refreshMinutes: 30,
   maxPerFeed: 25,
   autoSummarize: true,
-  summarizeLimit: 8,
   hasApiKey: false,
 };
 
@@ -1114,7 +1112,6 @@ function openSettings(): void {
     refreshMinutes: String(s.refreshMinutes),
     maxPerFeed: String(s.maxPerFeed),
     autoSummarize: s.autoSummarize,
-    summarizeLimit: String(s.summarizeLimit),
   };
   confirmHandler = null;
   modalRootEl.innerHTML = settingsHtml();
@@ -1191,7 +1188,7 @@ function settingsHtml(): string {
         </details>
 
         <div class="settings-section-title">${esc(t(lang, 'settings.sectionRefresh'))}</div>
-        <div class="field-row-3">
+        <div class="field-row">
           <div class="field">
             <label for="set-refresh">${esc(t(lang, 'settings.refreshEvery'))}</label>
             <input id="set-refresh" data-draft="refreshMinutes" type="number" min="0" max="1440" value="${esc(d.refreshMinutes)}" />
@@ -1200,11 +1197,6 @@ function settingsHtml(): string {
           <div class="field">
             <label for="set-max">${esc(t(lang, 'settings.storiesPerFeed'))}</label>
             <input id="set-max" data-draft="maxPerFeed" type="number" min="3" max="100" value="${esc(d.maxPerFeed)}" />
-          </div>
-          <div class="field">
-            <label for="set-limit">${esc(t(lang, 'settings.autoSummaries'))}</label>
-            <input id="set-limit" data-draft="summarizeLimit" type="number" min="1" max="50" value="${esc(d.summarizeLimit)}" />
-            <span class="hint">${esc(t(lang, 'settings.perRefresh'))}</span>
           </div>
         </div>
         <label class="check">
@@ -1466,7 +1458,6 @@ async function saveSettings(): Promise<void> {
     uiLanguage: d.uiLanguage,
     refreshMinutes: Number(d.refreshMinutes),
     maxPerFeed: Number(d.maxPerFeed),
-    summarizeLimit: Number(d.summarizeLimit),
     autoSummarize: d.autoSummarize,
   };
   if (d.apiKey.trim()) patch.deepseekApiKey = d.apiKey.trim();

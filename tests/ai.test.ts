@@ -4,6 +4,7 @@ import {
   analyzeArticleWithAi,
   buildAnalyzePrompt,
   buildTranslatePrompt,
+  fetchDeepSeekBalance,
   generateDigestWithAi,
   localAnalyze,
   localDigest,
@@ -12,7 +13,7 @@ import {
   testDeepSeekConnection,
   translateArticleWithAi,
 } from '../src/main/ai';
-import { chatEndpoint, deepseekChat, parseJsonLoose } from '../src/main/deepseek';
+import { balanceEndpoint, chatEndpoint, deepseekChat, parseJsonLoose } from '../src/main/deepseek';
 import { articleIdFor } from '../src/main/store';
 import type { Article, Settings } from '../src/shared/types';
 import type { DeepSeekConfig } from '../src/main/deepseek';
@@ -369,4 +370,45 @@ test('errors and connection messages are localized for Russian UI', async () => 
   const result = await testDeepSeekConnection({ ...settings, language: 'ru' }, { fetchImpl: ok.impl });
   assert.equal(result.ok, true);
   assert.match(result.message, /Подключение к deepseek-chat успешно/);
+});
+
+test('balanceEndpoint derives the balance URL from the chat base URL', () => {
+  assert.equal(balanceEndpoint('https://api.deepseek.com'), 'https://api.deepseek.com/user/balance');
+  assert.equal(balanceEndpoint('https://api.deepseek.com/'), 'https://api.deepseek.com/user/balance');
+  assert.equal(balanceEndpoint('https://proxy.example/v1'), 'https://proxy.example/v1/user/balance');
+  assert.equal(
+    balanceEndpoint('https://api.deepseek.com/chat/completions'),
+    'https://api.deepseek.com/user/balance',
+  );
+});
+
+test('fetchDeepSeekBalance reads total balance and reports failures', async () => {
+  const ok = captureFetch(
+    () =>
+      new Response(
+        JSON.stringify({
+          is_available: true,
+          balance_infos: [{ currency: 'CNY', total_balance: '110.50', granted_balance: '0.00', topped_up_balance: '110.50' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+  );
+  const success = await fetchDeepSeekBalance(settings, { fetchImpl: ok.impl });
+  assert.equal(success.ok, true);
+  assert.equal(success.total, '110.50');
+  assert.equal(success.currency, 'CNY');
+  assert.equal(ok.calls[0].url, 'https://api.deepseek.com/user/balance');
+  assert.equal(ok.calls[0].headers.Authorization, 'Bearer sk-test-key');
+
+  const unauthorized = captureFetch(() => new Response('{}', { status: 401 }));
+  const failure = await fetchDeepSeekBalance(settings, { fetchImpl: unauthorized.impl });
+  assert.equal(failure.ok, false);
+  assert.match(failure.message ?? '', /401/);
+
+  const badJson = captureFetch(() => new Response('not json', { status: 200 }));
+  const broken = await fetchDeepSeekBalance(settings, { fetchImpl: badJson.impl });
+  assert.equal(broken.ok, false);
+
+  const noKey = await fetchDeepSeekBalance({ ...settings, deepseekApiKey: '' });
+  assert.equal(noKey.ok, false);
 });

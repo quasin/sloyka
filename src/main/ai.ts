@@ -1,5 +1,6 @@
 import type {
   Article,
+  BalanceResult,
   ConnectionResult,
   Digest,
   DigestItem,
@@ -8,7 +9,13 @@ import type {
   Settings,
 } from '../shared/types';
 import { t, type UiLang } from '../shared/i18n';
-import { deepseekChat, parseJsonLoose, type ChatRequest } from './deepseek';
+import {
+  balanceEndpoint,
+  deepseekChat,
+  errorMessageForStatus,
+  parseJsonLoose,
+  type ChatRequest,
+} from './deepseek';
 
 export interface ArticleAnalysis {
   summary: string[];
@@ -512,5 +519,58 @@ export async function testDeepSeekConnection(
     };
   } catch (err) {
     return { ok: false, message: (err as Error).message };
+  }
+}
+
+interface BalanceApiResponse {
+  is_available?: boolean;
+  balance_infos?: { currency?: string; total_balance?: string }[];
+}
+
+/** Read the remaining DeepSeek account balance (GET /user/balance). */
+export async function fetchDeepSeekBalance(
+  settings: Settings,
+  deps: AiDeps = {},
+  lang: UiLang = aiLang(settings),
+): Promise<BalanceResult> {
+  if (!settings.deepseekApiKey) return { ok: false, message: t(lang, 'err.noKey') };
+  const doFetch = deps.fetchImpl ?? fetch;
+  let res: Response;
+  try {
+    res = await doFetch(balanceEndpoint(settings.baseUrl), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${settings.deepseekApiKey}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (err) {
+    const e = err as Error;
+    const msg =
+      e.name === 'TimeoutError' || e.name === 'AbortError'
+        ? t(lang, 'err.timeout')
+        : t(lang, 'err.network', { message: e.message });
+    return { ok: false, message: msg };
+  }
+  const raw = await res.text();
+  if (!res.ok) {
+    let detail = '';
+    try {
+      detail = (JSON.parse(raw) as { error?: { message?: string } }).error?.message ?? '';
+    } catch {
+      detail = raw.slice(0, 200);
+    }
+    return { ok: false, message: errorMessageForStatus(res.status, detail, lang) };
+  }
+  try {
+    const data = JSON.parse(raw) as BalanceApiResponse;
+    const info = data.balance_infos?.[0];
+    if (!info || typeof info.total_balance !== 'string') {
+      return { ok: false, message: t(lang, 'err.badJson') };
+    }
+    return { ok: true, total: info.total_balance, currency: info.currency || 'CNY' };
+  } catch {
+    return { ok: false, message: t(lang, 'err.badJson') };
   }
 }

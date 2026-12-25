@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   analyzeArticleWithAi,
+  fetchDeepSeekBalance,
   generateDigestWithAi,
   localAnalyze,
   localDigest,
@@ -20,6 +21,7 @@ import {
   type AppEvent,
   type AppInfo,
   type Article,
+  type BalanceResult,
   type ConnectionResult,
   type Digest,
   type FetchResult,
@@ -511,6 +513,12 @@ function registerIpc(): void {
         (draft && typeof draft.deepseekApiKey === 'string' && draft.deepseekApiKey.trim()) || base.deepseekApiKey,
     };
     return testDeepSeekConnection(merged);
+  });
+
+  ipcMain.handle(IPC.getBalance, (): Promise<BalanceResult> => {
+    const settings = effectiveSettings();
+    if (!settings.deepseekApiKey) return Promise.resolve({ ok: false, message: t(uiLang(), 'err.noKey') });
+    return fetchDeepSeekBalance(settings);
   });
 
   ipcMain.handle(IPC.addSource, async (_e, input: SourceInput): Promise<Source> => {

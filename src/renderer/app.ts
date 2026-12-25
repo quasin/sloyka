@@ -13,6 +13,7 @@ import type {
   AppEvent,
   AppInfo,
   Article,
+  BalanceResult,
   Digest,
   SerializedState,
   Settings,
@@ -111,6 +112,7 @@ let aiProgress: { pending: number; done: number; total: number } | null = null;
 let selectedDigestId: string | null = null;
 let digestBusy = false;
 let rankingBusy = false;
+let balance: BalanceResult | null = null;
 let settingsDraft: SettingsDraft | null = null;
 let confirmHandler: (() => void | Promise<void>) | null = null;
 let reloading = false;
@@ -369,12 +371,37 @@ function renderSources(): void {
     .join('');
 }
 
+function formatBalance(total: string, currency?: string): string {
+  const cur = (currency || '').toUpperCase();
+  if (cur === 'CNY') return `¥${total}`;
+  if (cur === 'USD') return `$${total}`;
+  return cur ? `${total} ${cur}` : total;
+}
+
+async function refreshBalance(): Promise<void> {
+  if (!state.settings.hasApiKey) {
+    balance = null;
+    renderSidebarFooter();
+    return;
+  }
+  try {
+    balance = await api.getBalance();
+  } catch {
+    balance = null;
+  }
+  renderSidebarFooter();
+}
+
 function renderSidebarFooter(): void {
   const lang = currentLang();
   const s = state.settings;
   const aiBusy = refreshing || (aiProgress !== null && aiProgress.pending > 0);
   let modeClass = s.hasApiKey ? 'online' : '';
-  let modeText = s.hasApiKey ? `DeepSeek · ${s.model}` : t(lang, 'mode.local');
+  let modeText = s.hasApiKey
+    ? balance?.ok && balance.total
+      ? `DeepSeek · ${formatBalance(balance.total, balance.currency)}`
+      : 'DeepSeek'
+    : t(lang, 'mode.local');
   if (refreshing && refreshProgress) {
     modeClass += ' busy';
     modeText = refreshProgress.sourceName
@@ -385,9 +412,12 @@ function renderSidebarFooter(): void {
     modeText = t(lang, 'mode.aiReading', { stories: storiesLabel(lang, aiProgress.pending) });
   }
   const rankTitle = s.hasApiKey ? t(lang, 'mode.aiRankTitleWithKey') : t(lang, 'mode.aiRankTitleNoKey');
+  const modeTitle = s.hasApiKey
+    ? [s.model, appInfo?.version ? `Sloyka ${appInfo.version}` : ''].filter(Boolean).join(' · ')
+    : rankTitle;
   footerEl.innerHTML = `
     <div class="footer-top">
-      <div class="ai-mode ${modeClass}">
+      <div class="ai-mode ${modeClass}" title="${esc(modeTitle)}">
         <span class="dot"></span>
         <span class="ai-mode-text">${esc(modeText)}</span>
       </div>
@@ -1352,6 +1382,7 @@ async function saveSettings(): Promise<void> {
     state = await api.updateSettings(patch);
     closeModal();
     renderAll();
+    void refreshBalance();
     showToast('success', tr('toast.settingsSaved'));
   } catch (err) {
     showToast('error', cleanError(err));
@@ -1379,6 +1410,7 @@ async function testConnection(): Promise<void> {
 async function clearApiKey(): Promise<void> {
   try {
     state = await api.updateSettings({ deepseekApiKey: '' });
+    balance = null;
     if (settingsDraft) settingsDraft.apiKey = '';
     modalRootEl.innerHTML = settingsHtml();
     renderAll();
@@ -1528,6 +1560,7 @@ function handleEvent(ev: AppEvent): void {
       renderTopbar();
       renderStatusStrip();
       renderSidebarFooter();
+      void refreshBalance();
       if (ev.errors > 0 && ev.added === 0) {
         showToast('error', t(lang, 'toast.refreshErrorsOnly', { errors: errorsLabel(lang, ev.errors) }));
       } else if (ev.errors > 0) {
@@ -1548,6 +1581,7 @@ function handleEvent(ev: AppEvent): void {
       aiProgress = { pending: ev.pending, done: ev.done, total: ev.total };
       renderStatusStrip();
       renderSidebarFooter();
+      if (ev.pending === 0) void refreshBalance();
       break;
     case 'digest-updated': {
       state.digests = [ev.digest, ...state.digests.filter((d) => d.id !== ev.digest.id)];
@@ -1799,6 +1833,7 @@ async function init(): Promise<void> {
     appInfo = info;
     selectedDigestId = state.digests[0]?.id ?? null;
     renderAll();
+    void refreshBalance();
     setInterval(refreshRelativeTimes, 30_000);
   } catch (err) {
     showToast('error', tr('app.loadError', { error: cleanError(err) }));

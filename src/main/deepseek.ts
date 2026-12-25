@@ -33,6 +33,14 @@ export function chatEndpoint(baseUrl: string): string {
   return `${trimmed}/chat/completions`;
 }
 
+export function balanceEndpoint(baseUrl: string): string {
+  const trimmed = (baseUrl || 'https://api.deepseek.com')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '');
+  return `${trimmed}/user/balance`;
+}
+
 interface ChatCompletionResponse {
   choices?: { message?: { content?: string }; finish_reason?: string }[];
   error?: { message?: string };

@@ -118,10 +118,18 @@ export interface ConnectionResult {
   model?: string;
 }
 
+export interface BalanceResult {
+  ok: boolean;
+  total?: string;
+  currency?: string;
+  message?: string;
+}
+
 export const IPC = {
   getState: 'state:get',
   updateSettings: 'settings:update',
   testConnection: 'settings:test',
+  getBalance: 'ai:balance',
   addSource: 'sources:add',
   removeSource: 'sources:remove',
   toggleSource: 'sources:toggle',
@@ -149,6 +157,7 @@ export interface SloykaApi {
   getState(): Promise<SerializedState>;
   updateSettings(patch: Partial<Settings>): Promise<SerializedState>;
   testConnection(draft?: Partial<Settings>): Promise<ConnectionResult>;
+  getBalance(): Promise<BalanceResult>;
   addSource(input: SourceInput): Promise<Source>;
   removeSource(id: string): Promise<void>;
   toggleSource(id: string, enabled?: boolean): Promise<Source>;

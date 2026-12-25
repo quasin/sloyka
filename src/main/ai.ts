@@ -43,6 +43,24 @@ export interface TranslationResult {
   content: string;
 }
 
+/** Auto-summaries only run for stories scored at or above this relevance (i.e. above 69). */
+export const AUTO_SUMMARY_MIN_RELEVANCE = 70;
+
+const CYRILLIC_RE = /[\u0400-\u04FF]/;
+
+/** True when the text is predominantly written in Cyrillic (Russian-language news). */
+export function isRussianText(text: string): boolean {
+  const letters = (text ?? '').match(/\p{L}/gu) ?? [];
+  if (letters.length === 0) return false;
+  const cyrillic = letters.filter((ch) => CYRILLIC_RE.test(ch)).length;
+  return cyrillic / letters.length >= 0.3;
+}
+
+/** True when the article's title or body is already in Russian. */
+export function isRussianArticle(article: Pick<Article, 'title' | 'content'>): boolean {
+  return isRussianText(article.title) || isRussianText(article.content);
+}
+
 function aiLang(settings: Settings): UiLang {
   return settings.language === 'ru' ? 'ru' : 'en';
 }
@@ -465,6 +483,10 @@ export async function translateArticleWithAi(
   settings: Settings,
   deps: AiDeps = {},
 ): Promise<TranslationResult> {
+  // Russian-language news are already in the target language — never spend a translation call on them.
+  if (isRussianArticle(article)) {
+    return { title: article.title, content: article.content || article.title };
+  }
   const lang = aiLang(settings);
   const req: ChatRequest = {
     apiKey: settings.deepseekApiKey,

@@ -88,9 +88,9 @@ Removing the app does not delete this folder; delete it to reset Sloyka.
 Distributions are built with [electron-builder](https://www.electron.build/), configured in the `build` section of `package.json`. Output goes to `release/` (gitignored) as `Sloyka-<version>-<os>-<arch>.<ext>`.
 
 ```bash
-npm run dist:linux   # release/Sloyka-0.1.0-linux-x86_64.AppImage, Sloyka-0.1.0-linux-amd64.deb
-npm run dist:win     # release/Sloyka-0.1.0-win-x64.exe (NSIS installer)
-npm run dist:mac     # release/Sloyka-0.1.0-mac-<arch>.dmg / .zip
+npm run dist:linux   # release/Sloyka-0.1.1-linux-x86_64.AppImage, Sloyka-0.1.1-linux-amd64.deb
+npm run dist:win     # release/Sloyka-0.1.1-win-x64.exe (NSIS installer)
+npm run dist:mac     # release/Sloyka-0.1.1-mac-<arch>.dmg / .zip
 ```
 
 - **Linux** builds on any Linux host (verified here: AppImage + deb; the deb installs `/usr/share/applications/sloyka.desktop` and hicolor icons).
@@ -140,11 +140,11 @@ Flow: renderer calls `window.sloyka.*` → IPC → main updates `Store` → broa
 Localization & translation flow: `settings.uiLanguage` is `auto | en | ru`; both renderer (`navigator.language`) and main (`app.getLocale()`) resolve it the same way. Main derives the AI output language from the resolved UI language (`ru` → Russian prompts). When the Russian interface is active with a DeepSeek key:
 
 - new/re-summarized stories send the Russian language rule in the analyze/rank/digest prompt and record `summaryLang` on the article;
-- switching to Russian (or saving settings while in Russian) queues `translateRecentMissing()` and `refreshRussianSummaries()` for recent stories: a dedicated `translateArticleWithAi()` call stores `ruTitle`/`ruContent`/`translationStatus`, and summaries made under another language rule are regenerated in Russian;
+- switching to Russian (or saving settings while in Russian) queues `translateRecentMissing()` and `refreshRussianSummaries()` for recent stories: a dedicated `translateArticleWithAi()` call stores `ruTitle`/`ruContent`/`translationStatus`, and summaries made under another language rule are regenerated in Russian; stories already written in Russian (`isRussianArticle()`, Cyrillic letter share ≥ 30%) are skipped and never sent for translation;
 - the renderer shows `ruTitle`/`ruContent` when the UI is Russian (falling back to the original while translation is pending or unavailable), with a translation chip, an error note, and a collapsible original text;
 - without an API key nothing is translated and the original text is shown.
 
-Refresh: enabled sources fetched in parallel (20 s timeout, per-feed limit) → new items deduped and stored → `postRefreshAi` queues local or DeepSeek summaries for the newest `summarizeLimit` stories, then batch-ranks unranked stories when an API key is present.
+Refresh: enabled sources fetched in parallel (20 s timeout, per-feed limit) → new items deduped and stored → `postRefreshAi` batch-ranks unranked stories when an API key is present, then queues DeepSeek summaries only for unsummarized stories rated above 69/100 (`AUTO_SUMMARY_MIN_RELEVANCE`, highest score first, up to `summarizeLimit`). Without a key it queues local extractive summaries for the newest `summarizeLimit` stories.
 
 DeepSeek integration details:
 

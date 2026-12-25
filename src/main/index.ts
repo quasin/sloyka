@@ -3,9 +3,11 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  AUTO_SUMMARY_MIN_RELEVANCE,
   analyzeArticleWithAi,
   fetchDeepSeekBalance,
   generateDigestWithAi,
+  isRussianArticle,
   localAnalyze,
   localDigest,
   rankArticlesWithAi,
@@ -237,11 +239,36 @@ async function postRefreshAi(): Promise<void> {
   const settings = effectiveSettings();
   const hasKey = settings.deepseekApiKey.length > 0;
 
-  if (settings.autoSummarize) {
-    const candidates = [...store.state.articles]
-      .filter((a) => a.aiStatus === 'idle')
+  // Rank first so auto-summaries can be limited to stories above the relevance cutoff.
+  if (hasKey && !ranking) {
+    const unranked = [...store.state.articles]
+      .filter((a) => typeof a.relevance !== 'number')
       .sort((a, b) => b.publishedAt - a.publishedAt)
-      .slice(0, settings.summarizeLimit);
+      .slice(0, 40);
+    if (unranked.length > 0) {
+      try {
+        await rankArticles(unranked.map((a) => a.id), false);
+      } catch (err) {
+        console.error('[ai] auto-rank failed:', (err as Error).message);
+      }
+    }
+  }
+
+  if (settings.autoSummarize) {
+    const candidates = hasKey
+      ? [...store.state.articles]
+          .filter(
+            (a) =>
+              a.aiStatus === 'idle' &&
+              typeof a.relevance === 'number' &&
+              a.relevance >= AUTO_SUMMARY_MIN_RELEVANCE,
+          )
+          .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0) || b.publishedAt - a.publishedAt)
+          .slice(0, settings.summarizeLimit)
+      : [...store.state.articles]
+          .filter((a) => a.aiStatus === 'idle')
+          .sort((a, b) => b.publishedAt - a.publishedAt)
+          .slice(0, settings.summarizeLimit);
     for (const art of candidates) {
       scheduleSummarize(art.id, false);
     }
@@ -249,20 +276,6 @@ async function postRefreshAi(): Promise<void> {
 
   if (hasKey && uiLang() === 'ru') {
     translateRecentMissing(12);
-  }
-
-  if (hasKey && !ranking) {
-    const unranked = [...store.state.articles]
-      .filter((a) => typeof a.relevance !== 'number')
-      .sort((a, b) => b.publishedAt - a.publishedAt)
-      .slice(0, 40);
-    if (unranked.length >= 3) {
-      try {
-        await rankArticles(unranked.map((a) => a.id), false);
-      } catch (err) {
-        console.error('[ai] auto-rank failed:', (err as Error).message);
-      }
-    }
   }
 }
 
@@ -336,6 +349,7 @@ function ensureTranslation(id: string): Promise<void> {
   const settings = effectiveSettings();
   const article = store.getArticle(id);
   if (!article || !settings.deepseekApiKey || uiLang() !== 'ru') return Promise.resolve();
+  if (isRussianArticle(article)) return Promise.resolve();
   if (article.translationStatus === 'done' && article.ruTitle) return Promise.resolve();
 
   const task = (async () => {
@@ -382,7 +396,12 @@ function translateRecentMissing(limit = 12): void {
   if (uiLang() !== 'ru' || !settings.deepseekApiKey) return;
   const candidates = [...store.state.articles]
     .sort((a, b) => b.publishedAt - a.publishedAt)
-    .filter((a) => a.translationStatus !== 'pending' && !(a.translationStatus === 'done' && a.ruTitle))
+    .filter(
+      (a) =>
+        !isRussianArticle(a) &&
+        a.translationStatus !== 'pending' &&
+        !(a.translationStatus === 'done' && a.ruTitle),
+    )
     .slice(0, limit);
   for (const art of candidates) void ensureTranslation(art.id);
 }

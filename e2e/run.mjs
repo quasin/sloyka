@@ -287,9 +287,11 @@ async function shot(page, name) {
 }
 
 async function launch(opts = {}) {
+  // Isolate Electron's userData so its single-instance lock does not collide with a running installed app.
+  const userDataDir = mkdtempSync(join(tmpdir(), 'sloyka-e2e-userdata-'));
   const app = await electron.launch({
     executablePath: electronPath,
-    args: ['.', '--no-sandbox'],
+    args: ['.', '--no-sandbox', `--user-data-dir=${userDataDir}`],
     cwd: root,
     env: {
       ...process.env,
@@ -322,9 +324,9 @@ try {
   assert.equal(await page.locator('#view-title').textContent(), 'For You');
   step('initial refresh loaded seeded feed', `${initialCards} cards`);
 
-  // 2. Auto-summarize + auto-rank via mock DeepSeek (env API key + base URL override).
+  // 2. Auto-rank all new stories, then auto-summarize only stories scored above 69.
   await page.waitForFunction(
-    () => document.querySelectorAll('.article-list .card .chip.ai').length >= 3,
+    () => document.querySelectorAll('.article-list .card .chip.ai').length >= 2,
     null,
     { timeout: 20_000 },
   );
@@ -332,9 +334,13 @@ try {
   const scores = await page.locator('.article-list .card .score b').allTextContents();
   assert.ok(scores.some((s) => s === '92'), `expected a 92 relevance score, got ${scores.join(',')}`);
   assert.ok(scores.some((s) => s === '24'), `expected a low relevance score, got ${scores.join(',')}`);
+  const aiChips = await page.locator('.article-list .card .chip.ai').count();
+  assert.equal(aiChips, 2, `expected only the two stories above 69 to be auto-summarized, got ${aiChips}`);
+  const bakeryCard = page.locator('.article-list .card', { hasText: 'Bakery' }).first();
+  assert.equal(await bakeryCard.locator('.chip.ai').count(), 0, 'low-score story must not get an auto-summary');
 
   const analyzeCalls = deepseekRequests.filter((r) => /ARTICLE[\s\S]*Task: summarize/.test(r.body?.messages?.[1]?.content ?? ''));
-  assert.ok(analyzeCalls.length >= 3, 'expected >=3 summarize calls');
+  assert.ok(analyzeCalls.length >= 2, 'expected >=2 summarize calls');
   assert.ok(analyzeCalls.every((r) => r.auth === 'Bearer sk-e2e-key'), 'auth header must carry the key');
   assert.ok(analyzeCalls.every((r) => r.body.response_format?.type === 'json_object'), 'JSON mode must be requested');
   assert.ok(analyzeCalls.every((r) => r.body.model === 'deepseek-chat'));

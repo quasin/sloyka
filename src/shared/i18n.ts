@@ -247,8 +247,8 @@ const MESSAGES = {
   'settings.langEn': { en: 'English', ru: 'English' },
   'settings.langRu': { en: 'Русский', ru: 'Русский' },
   'settings.langHint': {
-    en: 'With the Russian interface, DeepSeek also translates news titles and texts into Russian (requires an API key).',
-    ru: 'При русском интерфейсе DeepSeek дополнительно переводит заголовки и тексты новостей на русский (нужен API-ключ).',
+    en: 'With the Russian interface, DeepSeek also translates news titles and texts into Russian (requires an API key). Stories already in Russian are left as-is.',
+    ru: 'При русском интерфейсе DeepSeek дополнительно переводит заголовки и тексты новостей на русский (нужен API-ключ). Новости, уже написанные по-русски, не переводятся.',
   },
   'settings.interests': { en: 'Your interests', ru: 'Ваши интересы' },
   'settings.interestsPlaceholder': {
@@ -273,8 +273,8 @@ const MESSAGES = {
   'settings.perRefresh': { en: 'Per refresh', ru: 'За обновление' },
   'settings.autoSummarize': { en: 'Summarize new stories automatically', ru: 'Автоматически резюмировать новые новости' },
   'settings.autoSummarizeDesc': {
-    en: 'After each refresh Sloyka reads the newest stories. Without an API key it uses a local extractive summary; with a key, DeepSeek writes the briefing and relevance score.',
-    ru: 'После каждого обновления Sloyka читает самые свежие новости. Без ключа используется локальное экстрактивное резюме; с ключом DeepSeek пишет сводку и оценку релевантности. При русском интерфейсе новости ещё и переводятся на русский.',
+    en: 'After each refresh Sloyka scores new stories, then automatically summarizes only the top ones rated above 69/100. Without an API key it uses a local extractive summary for the newest stories.',
+    ru: 'После каждого обновления Sloyka оценивает новые новости и автоматически резюмирует только лучшие — с рейтингом выше 69 из 100. Без API-ключа используется локальное экстрактивное резюме самых свежих новостей. При русском интерфейсе новости ещё и переводятся на русский.',
   },
   'settings.test': { en: 'Test connection', ru: 'Проверить подключение' },
   'settings.cancel': { en: 'Cancel', ru: 'Отмена' },

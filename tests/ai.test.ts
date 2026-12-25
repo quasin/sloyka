@@ -1,11 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AUTO_SUMMARY_MIN_RELEVANCE,
   analyzeArticleWithAi,
   buildAnalyzePrompt,
   buildTranslatePrompt,
   fetchDeepSeekBalance,
   generateDigestWithAi,
+  isRussianArticle,
+  isRussianText,
   localAnalyze,
   localDigest,
   normalizeAnalysis,
@@ -316,6 +319,32 @@ test('buildTranslatePrompt asks for Russian JSON translation of title and text',
   assert.match(prompt, /ORIGINAL TEXT:\nLine one\. Line two\./);
   assert.match(prompt, /"title"/);
   assert.match(prompt, /"content"/);
+});
+
+test('isRussianArticle detects Russian news and leaves other languages alone', () => {
+  assert.equal(isRussianText('Новая модель DeepSeek для TypeScript'), true);
+  assert.equal(isRussianText('AI startup raises funds for TypeScript tools'), false);
+  assert.equal(isRussianText(''), false);
+  assert.equal(isRussianArticle(makeArticle(30, { title: 'Новая модель DeepSeek', content: 'English body' })), true);
+  assert.equal(isRussianArticle(makeArticle(31, { title: 'DeepSeek ships SDK', content: 'Компания выпустила новую модель для разработчиков.' })), true);
+  assert.equal(isRussianArticle(makeArticle(32, { title: 'DeepSeek ships SDK', content: 'Startups adopt it.' })), false);
+});
+
+test('translateArticleWithAi skips Russian news without calling the API', async () => {
+  const article = makeArticle(33, {
+    title: 'Новая модель DeepSeek для TypeScript',
+    content: 'Компания выпустила новую модель для разработчиков.',
+  });
+  const { impl, calls } = captureFetch(() => {
+    throw new Error('API must not be called for Russian news');
+  });
+  const result = await translateArticleWithAi(article, { ...settings, language: 'ru' as const }, { fetchImpl: impl });
+  assert.deepEqual(result, { title: article.title, content: article.content });
+  assert.equal(calls.length, 0);
+});
+
+test('auto-summary cutoff excludes scores up to 69', () => {
+  assert.equal(AUTO_SUMMARY_MIN_RELEVANCE, 70);
 });
 
 test('translateArticleWithAi returns translated title and content', async () => {

@@ -458,27 +458,25 @@ async function generateDigest(): Promise<Digest> {
 
 function restartScheduler(): void {
   if (refreshTimer) {
-    clearInterval(refreshTimer);
+    clearTimeout(refreshTimer);
     refreshTimer = null;
   }
   const minutes = store.state.settings.refreshMinutes;
-  if (!minutes || minutes <= 0) return;
-  refreshTimer = setInterval(() => {
-    void refreshFeeds().catch((err) => console.error('[refresh] scheduled refresh failed:', err));
-  }, minutes * 60_000);
-}
-
-function maybeInitialRefresh(): void {
-  const minutes = store.state.settings.refreshMinutes;
   const anyEnabled = store.state.sources.some((s) => s.enabled);
-  if (!anyEnabled || !minutes) return;
+  if (!minutes || minutes <= 0 || !anyEnabled) return;
+
+  // Anchor the schedule to the last fetch time instead of the app launch time, so a
+  // restart doesn't push the next automatic refresh a full interval into the future.
   const latest = Math.max(0, ...store.state.sources.map((s) => s.lastFetchedAt ?? 0));
-  const stale = Date.now() - latest > minutes * 60_000;
-  if (stale) {
-    setTimeout(() => {
-      void refreshFeeds().catch((err) => console.error('[refresh] initial refresh failed:', err));
-    }, 1200);
-  }
+  const due = latest > 0 ? latest + minutes * 60_000 : Date.now() + 1200;
+  const delay = Math.max(500, due - Date.now());
+
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    void refreshFeeds()
+      .catch((err) => console.error('[refresh] scheduled refresh failed:', err))
+      .finally(() => restartScheduler());
+  }, delay);
 }
 
 // ---------------------------------------------------------------------------
@@ -533,6 +531,7 @@ function registerIpc(): void {
       fresh.lastFetchedAt = Date.now();
       fresh.lastError = undefined;
       store.flush();
+      restartScheduler();
       emitStateChanged();
       toast('success', t(uiLang(), 'main.sourceAdded', { name: fresh.name }));
       return fresh;
@@ -548,12 +547,14 @@ function registerIpc(): void {
   ipcMain.handle(IPC.removeSource, (_e, id: string) => {
     store.removeSource(id);
     store.flush();
+    restartScheduler();
     emitStateChanged();
   });
 
   ipcMain.handle(IPC.toggleSource, (_e, id: string, enabled?: boolean) => {
     const src = store.toggleSource(id, enabled);
     store.flush();
+    restartScheduler();
     emitStateChanged();
     return src;
   });
@@ -849,7 +850,6 @@ if (!gotLock) {
     ensureTray();
     createWindow();
     restartScheduler();
-    maybeInitialRefresh();
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

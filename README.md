@@ -88,14 +88,15 @@ Removing the app does not delete this folder; delete it to reset Sloyka.
 Distributions are built with [electron-builder](https://www.electron.build/), configured in the `build` section of `package.json`. Output goes to `release/` (gitignored) as `Sloyka-<version>-<os>-<arch>.<ext>`.
 
 ```bash
-npm run dist:linux   # release/Sloyka-0.1.1-linux-x86_64.AppImage, Sloyka-0.1.1-linux-amd64.deb
-npm run dist:win     # release/Sloyka-0.1.1-win-x64.exe (NSIS installer)
-npm run dist:mac     # release/Sloyka-0.1.1-mac-<arch>.dmg / .zip
+npm run dist:linux   # release/Sloyka-<version>-linux-x86_64.AppImage, Sloyka-<version>-linux-amd64.deb
+npm run dist:win     # release/Sloyka-<version>-win-x64.exe (NSIS installer)
+npm run dist:mac     # release/Sloyka-<version>-mac-<arch>.dmg / .zip
 ```
 
 - **Linux** builds on any Linux host (verified here: AppImage + deb; the deb installs `/usr/share/applications/sloyka.desktop` and hicolor icons).
 - **Windows** installers can be built on Windows, or on Linux with `wine` installed (NSIS needs wine; without it the build stops at `wine process failed ENOENT`). The unpacked app is produced either way in `release/win-unpacked/`.
 - **macOS** builds must run on macOS (`.dmg`/`.zip`, category `public.app-category.news`). No signing/notarization certificate is configured, so builds are unsigned/ad-hoc; sign and notarize before distributing.
+- **CI releases**: pushing a `v<version>` tag runs `.github/workflows/release.yml`, which builds Linux x64, Windows x64 and macOS x64 on GitHub-hosted runners and uploads all installers plus `latest-linux.yml`, `latest.yml` and `latest-mac.yml` to the GitHub Release. Release notes are always written in English.
 - Bundle contents: `dist/` (main/preload/renderer) + `package.json` in an asar; tray and window icons are shipped via `extraResources` in `resources/assets/`.
 - Icons: `assets/icon.svg` (app icon → `icon.png` 1024, `icon.ico`, `icon.icns`) and `assets/tray*.svg` (tray icons; macOS uses a monochrome template image). Regenerate with `npm run icons`.
 
@@ -106,7 +107,7 @@ Releases are published to GitHub Releases and consumed by [electron-updater](htt
 - On launch (after ~5 s) and every 6 hours a packaged AppImage or Windows NSIS install checks the latest GitHub Release, downloads the update in the background and shows **Restart to update to X.Y.Z** in the sidebar footer. On quit the update is installed automatically (`autoInstallOnAppQuit`).
 - **Settings → Updates** and **Help → Check for Updates…** trigger a manual check and show the current status.
 - Supported builds: **AppImage** on Linux (requires the `APPIMAGE` env var, set by the AppImage runtime) and **Windows NSIS** installer. The `.deb` package, unpacked/dev runs and unsigned macOS builds do not self-update — they report the "update manually from GitHub Releases" message instead.
-- Publishing: bump `version` in `package.json`, commit, tag `v<version>`, push, then run `GH_TOKEN=$(gh auth token) npm run release`. electron-builder uploads the AppImage/deb (or installer), blockmaps, `latest-*.yml` and `app-update.yml` metadata to the GitHub Release.
+- Publishing: bump `version` in `package.json`, commit, tag `v<version>`, and push the tag. The `Release` GitHub Actions workflow builds Linux x64, Windows x64 and macOS x64 installers and uploads them (with `latest-*.yml` metadata) to the GitHub Release; the release description is written in English. For a local single-platform publish, run `GH_TOKEN=$(gh auth token) npm run release`.
 
 ## Tray icon
 

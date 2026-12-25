@@ -20,17 +20,24 @@ jobs:
             files: |
               release/*.AppImage
               release/*.deb
-              release/latest-linux.yml
+              release/latest-linux*.yml
+          - os: ubuntu-24.04-arm
+            name: linux-arm64
+            build_args: --linux --arm64
+            files: |
+              release/*.AppImage
+              release/*.deb
+              release/latest-linux*.yml
           - os: windows-latest
-            name: windows-x64
-            build_args: --win --x64
+            name: windows-x64-arm64
+            build_args: --win --x64 --arm64
             files: |
               release/*.exe
               release/*.blockmap
               release/latest.yml
           - os: macos-15-intel
-            name: macos-x64
-            build_args: --mac --x64
+            name: macos-x64-arm64
+            build_args: --mac --x64 --arm64
             files: |
               release/*.dmg
               release/*.zip

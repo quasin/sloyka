@@ -47,8 +47,26 @@ export function sourceIdFor(url: string): string {
   return 'src_' + createHash('sha1').update(url.trim().toLowerCase()).digest('hex').slice(0, 10);
 }
 
+const TRACKING_QUERY_PARAM = /^(utm$|utm_.*|fbclid|gclid|yclid|ysclid|mc_cid|mc_eid|_hsenc|_hsmi|ref|ref_src|ref_url|igshid|spm)$/i;
+
 export function articleIdFor(link: string, title: string): string {
-  const key = (link.trim() || title.trim().toLowerCase()).replace(/[#?].*$/, '').toLowerCase();
+  const raw = link.trim();
+  let key: string;
+  if (!raw) {
+    key = title.trim().toLowerCase();
+  } else {
+    try {
+      const url = new URL(raw);
+      url.hash = '';
+      // Drop only tracking parameters; identity params (e.g. ?t=123 on forums) must stay.
+      for (const name of [...url.searchParams.keys()]) {
+        if (TRACKING_QUERY_PARAM.test(name)) url.searchParams.delete(name);
+      }
+      key = url.toString().toLowerCase();
+    } catch {
+      key = raw.replace(/#.*$/, '').toLowerCase();
+    }
+  }
   return 'art_' + createHash('sha1').update(key).digest('hex').slice(0, 16);
 }
 

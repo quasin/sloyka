@@ -51,6 +51,15 @@ test('empty state seeds preset sources and defaults', () => {
 test('source and article ids are deterministic and URL-normalized', () => {
   assert.equal(sourceIdFor('https://example.com/rss'), sourceIdFor('  https://EXAMPLE.com/rss '));
   assert.equal(articleIdFor('https://example.com/a?utm=1#top', 'x'), articleIdFor('https://example.com/a', 'y'));
+  // Identity query params keep different links distinct (e.g. forum topics ?t=123).
+  assert.notEqual(
+    articleIdFor('https://nnmclub.to/forum/viewtopic.php?t=1906493', 'a'),
+    articleIdFor('https://nnmclub.to/forum/viewtopic.php?t=1906473', 'b'),
+  );
+  assert.equal(
+    articleIdFor('https://nnmclub.to/forum/viewtopic.php?t=1906493&utm_source=rss', 'a'),
+    articleIdFor('https://nnmclub.to/forum/viewtopic.php?t=1906493', 'b'),
+  );
 });
 
 test('addSource validates URLs, rejects duplicates and derives a name', () => {

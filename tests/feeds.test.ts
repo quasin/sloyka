@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeEntities, fetchFeed, parseFeed, parseOpml, stripHtml } from '../src/main/feeds';
+import { decodeEntities, decodeFeedBytes, fetchFeed, parseFeed, parseOpml, stripHtml } from '../src/main/feeds';
 
 const RSS_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:media="http://search.yahoo.com/mrss/">
@@ -157,4 +157,58 @@ test('fetchFeed sends headers, checks status, respects maxItems', async () => {
     throw new TypeError('fetch failed');
   }) as unknown as typeof fetch;
   await assert.rejects(fetchFeed('https://example.com/rss', { fetchImpl: networkFail }), /Network error: fetch failed/);
+});
+
+/** Encode a Russian string into windows-1251 bytes (test helper). */
+function encodeCp1251(text: string): Uint8Array {
+  const out: number[] = [];
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    if (cp < 0x80) out.push(cp);
+    else if (cp >= 0x410 && cp <= 0x42f) out.push(0xc0 + (cp - 0x410));
+    else if (cp >= 0x430 && cp <= 0x44f) out.push(0xe0 + (cp - 0x430));
+    else if (cp === 0x401) out.push(0xa8);
+    else if (cp === 0x451) out.push(0xb8);
+    else out.push(0x3f);
+  }
+  return new Uint8Array(out);
+}
+
+const CP1251_TITLE = 'Привет, мир: новости';
+const CP1251_BODY = 'Смоделирована временная петля в ранней Вселенной';
+const CP1251_XML = encodeCp1251(
+  `<?xml version="1.0" encoding="windows-1251"?>\n<rss version="2.0"><channel><title>Лента</title><item><title>${CP1251_TITLE}</title><link>https://example.com/1</link><description>${CP1251_BODY}</description></item></channel></rss>`,
+);
+
+test('decodeFeedBytes decodes windows-1251 feeds (header and XML declaration)', () => {
+  const xml = decodeFeedBytes(CP1251_XML, 'text/xml; charset=windows-1251');
+  const feed = parseFeed(xml, 0);
+  assert.equal(feed.title, 'Лента');
+  assert.equal(feed.items[0].title, CP1251_TITLE);
+  assert.equal(feed.items[0].content, CP1251_BODY);
+
+  // Without content-type the XML declaration still drives decoding.
+  const xmlFromDecl = decodeFeedBytes(CP1251_XML, null);
+  assert.equal(parseFeed(xmlFromDecl, 0).items[0].title, CP1251_TITLE);
+});
+
+test('decodeFeedBytes prefers real UTF-8 even when mislabeled, and sniffs undeclared UTF-8', () => {
+  const utf8 = new TextEncoder().encode('<?xml version="1.0" encoding="windows-1251"?><rss><channel><title>Привет</title></channel></rss>');
+  assert.match(decodeFeedBytes(utf8, 'text/xml; charset=windows-1251'), /Привет/);
+  assert.match(decodeFeedBytes(utf8, null), /Привет/);
+
+  const noDecl = encodeCp1251('<rss version="2.0"><channel><title>Привет</title></channel></rss>');
+  assert.match(decodeFeedBytes(noDecl, null), /Привет/);
+});
+
+test('fetchFeed returns correctly decoded text from a windows-1251 response', async () => {
+  const fetchImpl = (async () =>
+    new Response(CP1251_XML as unknown as BodyInit, {
+      status: 200,
+      headers: { 'content-type': 'text/xml; charset=windows-1251' },
+    })) as unknown as typeof fetch;
+  const feed = await fetchFeed('https://nnmclub.to/forum/rssp.xml', { fetchImpl });
+  assert.equal(feed.title, 'Лента');
+  assert.equal(feed.items[0].title, CP1251_TITLE);
+  assert.equal(feed.items[0].content, CP1251_BODY);
 });

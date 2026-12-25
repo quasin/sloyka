@@ -265,6 +265,74 @@ export interface FetchFeedOptions {
   fetchImpl?: typeof fetch;
 }
 
+function charsetFromContentType(contentType: string | null | undefined): string | undefined {
+  if (!contentType) return undefined;
+  const m = /charset\s*=\s*["']?([^"';\s]+)/i.exec(contentType);
+  return m ? m[1].trim() : undefined;
+}
+
+function charsetFromXmlDeclaration(bytes: Uint8Array): string | undefined {
+  const head = new TextDecoder('windows-1252').decode(bytes.subarray(0, 1024));
+  const m = /^\s*<\?xml[^>]*\bencoding\s*=\s*["']([^"']+)["']/i.exec(head);
+  return m ? m[1].trim() : undefined;
+}
+
+function isUtf8Label(label: string): boolean {
+  const l = label.trim().toLowerCase();
+  return l === 'utf-8' || l === 'utf8' || l === 'unicode-1-1-utf-8';
+}
+
+function tryDecode(bytes: Uint8Array, label: string, fatal: boolean): string | null {
+  try {
+    return new TextDecoder(label, { fatal }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function hasNonAscii(bytes: Uint8Array): boolean {
+  for (const b of bytes) {
+    if (b >= 0x80) return true;
+  }
+  return false;
+}
+
+/**
+ * Decode raw feed bytes to a UTF-8 JavaScript string.
+ * Honours BOM, HTTP charset and the XML declaration; prefers UTF-8 when the
+ * payload is valid UTF-8 even if a server mislabels it as a legacy charset;
+ * falls back to windows-1251 for undeclared Russian feeds.
+ */
+export function decodeFeedBytes(bytes: Uint8Array, contentType?: string | null): string {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder('utf-8').decode(bytes.subarray(3));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+  }
+
+  const validUtf8 = tryDecode(bytes, 'utf-8', true) !== null;
+  const declared = charsetFromContentType(contentType) ?? charsetFromXmlDeclaration(bytes);
+
+  if (declared && isUtf8Label(declared)) {
+    if (validUtf8) return new TextDecoder('utf-8').decode(bytes);
+  } else if (declared) {
+    // A payload that is entirely valid UTF-8 (with multibyte sequences) despite
+    // a legacy charset label is almost always mislabeled UTF-8.
+    if (validUtf8 && hasNonAscii(bytes)) return new TextDecoder('utf-8').decode(bytes);
+    const decoded = tryDecode(bytes, declared, false);
+    if (decoded !== null && !decoded.includes('\uFFFD')) return decoded;
+  }
+
+  if (validUtf8) return new TextDecoder('utf-8').decode(bytes);
+  const cp1251 = tryDecode(bytes, 'windows-1251', false);
+  if (cp1251 !== null) return cp1251;
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
 export async function fetchFeed(url: string, opts: FetchFeedOptions = {}): Promise<ParsedFeed> {
   const doFetch = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 20000;
@@ -289,8 +357,9 @@ export async function fetchFeed(url: string, opts: FetchFeedOptions = {}): Promi
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} ${res.statusText}`.trim());
   }
-  const xml = await res.text();
-  if (xml.length > 5_000_000) throw new Error('Feed too large');
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength > 5_000_000) throw new Error('Feed too large');
+  const xml = decodeFeedBytes(bytes, res.headers.get('content-type'));
   const parsed = parseFeed(xml);
   const maxItems = opts.maxItems ?? 25;
   parsed.items = parsed.items.slice(0, maxItems);

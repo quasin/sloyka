@@ -80,6 +80,8 @@ const MESSAGES = {
   'topbar.refresh': { en: 'Refresh', ru: 'Обновить' },
   'topbar.refreshing': { en: 'Refreshing…', ru: 'Обновляем…' },
   'topbar.refreshTitle': { en: 'Fetch latest stories (R)', ru: 'Загрузить свежие новости (R)' },
+  'topbar.markAllRead': { en: 'Mark all read', ru: 'Прочитать все' },
+  'topbar.markAllReadTitle': { en: 'Mark every story as read', ru: 'Отметить все новости как прочитанные' },
 
   'status.refreshing': { en: 'Refreshing feeds…', ru: 'Обновляем ленты…' },
   'status.fetching': { en: 'Fetching {source}…', ru: 'Загрузка: {source}…' },
@@ -327,6 +329,7 @@ const MESSAGES = {
   'toast.refreshAdded': { en: '{added} fetched', ru: 'Загружено: {added}' },
   'toast.refreshUpToDate': { en: 'Feeds are up to date — no new stories', ru: 'Ленты актуальны — новых новостей нет' },
   'toast.digestReady': { en: 'Digest ready', ru: 'Дайджест готов' },
+  'toast.markedAllRead': { en: 'Marked as read: {count}', ru: 'Отмечено прочитанными: {count}' },
 
   'main.noEnabledSources': {
     en: 'No enabled sources. Add a source in the sidebar to start.',

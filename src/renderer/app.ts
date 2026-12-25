@@ -149,6 +149,8 @@ const searchEl = byId<HTMLInputElement>('search');
 const sortSegEl = byId<HTMLDivElement>('sort-seg');
 const unreadToggleEl = byId<HTMLLabelElement>('unread-toggle');
 const unreadOnlyEl = byId<HTMLInputElement>('unread-only');
+const markAllReadBtn = byId<HTMLButtonElement>('btn-mark-all-read');
+const markAllReadLabelEl = byId<HTMLSpanElement>('btn-mark-all-read-label');
 const refreshBtn = byId<HTMLButtonElement>('btn-refresh');
 const refreshLabelEl = byId<HTMLSpanElement>('btn-refresh-label');
 const statusStripEl = byId<HTMLDivElement>('status-strip');
@@ -475,6 +477,10 @@ function renderTopbar(): void {
   const isDigest = view === 'digest';
   sortSegEl.classList.toggle('hidden', isDigest);
   unreadToggleEl.classList.toggle('hidden', isDigest);
+  markAllReadBtn.classList.toggle('hidden', isDigest);
+  markAllReadLabelEl.textContent = t(lang, 'topbar.markAllRead');
+  markAllReadBtn.title = t(lang, 'topbar.markAllReadTitle');
+  markAllReadBtn.disabled = !state.articles.some((a) => !a.read);
   sortSegEl.innerHTML = (
     [
       { id: 'for-you', label: t(lang, 'topbar.best') },
@@ -1181,6 +1187,17 @@ function openConfirm(title: string, message: string, confirmLabel: string, dange
 // Actions
 // ---------------------------------------------------------------------------
 
+async function markAllAsRead(): Promise<void> {
+  if (!state.articles.some((a) => !a.read)) return;
+  try {
+    const marked = await api.markAllRead();
+    await reloadState();
+    if (marked > 0) showToast('success', tr('toast.markedAllRead', { count: marked }));
+  } catch (err) {
+    showToast('error', cleanError(err));
+  }
+}
+
 async function refreshNow(): Promise<void> {
   if (refreshing) return;
   try {
@@ -1237,6 +1254,7 @@ function applyLocalArticle(updated: Article): void {
   const idx = state.articles.findIndex((a) => a.id === updated.id);
   if (idx >= 0) state.articles[idx] = updated;
   renderNav();
+  renderTopbar();
   if (selectedId === updated.id) renderDetail();
   if (view === 'digest') {
     renderDigestView();
@@ -1581,6 +1599,9 @@ function handleAction(action: string, el: HTMLElement, event: Event): void {
       if (lang === 'en' || lang === 'ru') void switchUiLanguage(lang);
       break;
     }
+    case 'mark-all-read':
+      void markAllAsRead();
+      break;
     case 'refresh':
       void refreshNow();
       break;

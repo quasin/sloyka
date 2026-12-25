@@ -15,6 +15,7 @@ import {
 import { DeepSeekError } from './deepseek';
 import { fetchFeed, parseOpml } from './feeds';
 import { articleIdFor, serializeState, Store } from './store';
+import { checkForUpdates, getUpdateStatus, initUpdater, installUpdate, stopUpdater, updatesSupported } from './updater';
 import { resolveUiLanguage, t, type UiLang } from '../shared/i18n';
 import {
   IPC,
@@ -642,8 +643,13 @@ function registerIpc(): void {
       dataDir,
       hasEnvKey: Boolean(process.env.DEEPSEEK_API_KEY),
       platform: process.platform,
+      updatesSupported: updatesSupported(),
     };
   });
+
+  ipcMain.handle(IPC.getUpdateStatus, () => getUpdateStatus());
+  ipcMain.handle(IPC.checkUpdates, () => checkForUpdates());
+  ipcMain.handle(IPC.installUpdate, () => installUpdate());
 }
 
 // ---------------------------------------------------------------------------
@@ -828,6 +834,27 @@ function buildMenu(): void {
             });
           },
         },
+        {
+          label: 'Check for Updates…',
+          click: () => {
+            void checkForUpdates().then((res) => {
+              const lang = uiLang();
+              let detail = '';
+              if (res.state === 'up-to-date') detail = t(lang, 'update.upToDate');
+              else if (res.state === 'available' || res.state === 'downloading' || res.state === 'downloaded') {
+                detail = t(lang, 'update.downloaded', { version: res.version ?? '' });
+              } else if (res.state === 'unsupported') detail = t(lang, 'update.unsupported');
+              else if (res.state === 'error') detail = t(lang, 'update.error', { error: res.message ?? '' });
+              else detail = t(lang, 'update.checking');
+              void dialog.showMessageBox({
+                type: res.state === 'error' ? 'error' : 'info',
+                title: t(lang, 'update.check'),
+                message: `Sloyka ${app.getVersion()}`,
+                detail,
+              });
+            });
+          },
+        },
       ],
     },
   ];
@@ -846,6 +873,7 @@ if (!gotLock) {
     dataDir = process.env.SLOYKA_DATA_DIR || app.getPath('userData');
     store = new Store(dataDir);
     registerIpc();
+    initUpdater((update) => broadcast({ type: 'update-status', update }));
     buildMenu();
     ensureTray();
     createWindow();
@@ -868,6 +896,7 @@ if (!gotLock) {
       /* ignore */
     }
     destroyTray();
+    stopUpdater();
   });
 }
 

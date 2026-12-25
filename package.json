@@ -17,7 +17,8 @@
     "dist": "npm run build && electron-builder",
     "dist:linux": "npm run build && electron-builder --linux",
     "dist:win": "npm run build && electron-builder --win",
-    "dist:mac": "npm run build && electron-builder --mac"
+    "dist:mac": "npm run build && electron-builder --mac",
+    "release": "npm run build && electron-builder --publish always"
   },
   "repository": {
     "type": "git",
@@ -59,6 +60,14 @@
       }
     ],
     "asar": true,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "quasin",
+        "repo": "sloyka",
+        "releaseType": "release"
+      }
+    ],
     "linux": {
       "target": [
         "AppImage",
@@ -115,5 +124,8 @@
     "fast-xml-parser": "^5.12.2",
     "playwright-core": "^1.66.1",
     "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

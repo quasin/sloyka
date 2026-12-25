@@ -18,6 +18,7 @@ import type {
   SerializedState,
   Settings,
   SloykaApi,
+  UpdateStatus,
 } from '../shared/types';
 
 declare global {
@@ -98,6 +99,7 @@ let state: SerializedState = {
   digests: [],
 };
 let appInfo: AppInfo | null = null;
+let updateStatus: UpdateStatus = { state: 'idle', currentVersion: '' };
 let view: View = 'for-you';
 let sortMode: SortMode = 'for-you';
 let selectedId: string | null = null;
@@ -392,6 +394,84 @@ async function refreshBalance(): Promise<void> {
   renderSidebarFooter();
 }
 
+function updateStatusText(lang: UiLang): string {
+  const u = updateStatus;
+  switch (u.state) {
+    case 'checking':
+      return t(lang, 'update.checking');
+    case 'up-to-date':
+      return t(lang, 'update.upToDate');
+    case 'available':
+      return t(lang, 'update.available', { version: u.version ?? '' });
+    case 'downloading':
+      return t(lang, 'update.downloading', { version: u.version ?? '', percent: u.percent ?? 0 });
+    case 'downloaded':
+      return t(lang, 'update.downloaded', { version: u.version ?? '' });
+    case 'unsupported':
+      return t(lang, 'update.unsupported');
+    case 'error':
+      return t(lang, 'update.error', { error: u.message ?? '' });
+    default:
+      return '';
+  }
+}
+
+function updateFooterHtml(lang: UiLang): string {
+  const u = updateStatus;
+  if (u.state === 'downloaded' && u.version) {
+    return `<button class="btn btn-sm btn-primary update-btn" data-action="install-update">${icons.refresh} ${esc(t(lang, 'update.restart', { version: u.version }))}</button>`;
+  }
+  if (u.state === 'available' || u.state === 'downloading') {
+    return `<div class="update-line"><span class="dot"></span><span>${esc(updateStatusText(lang))}</span></div>`;
+  }
+  return '';
+}
+
+function refreshUpdateSettingsUi(): void {
+  const lang = currentLang();
+  const line = document.getElementById('update-status-line');
+  if (line) line.textContent = updateStatusText(lang) || t(lang, 'update.sectionHint');
+  const btn = document.getElementById('btn-check-updates') as HTMLButtonElement | null;
+  if (btn) {
+    btn.disabled = updateStatus.state === 'checking' || updateStatus.state === 'downloading';
+    btn.textContent = updateStatus.state === 'checking' ? t(lang, 'update.checking') : t(lang, 'update.check');
+  }
+}
+
+function toastUpdateResult(res: UpdateStatus): void {
+  const lang = currentLang();
+  switch (res.state) {
+    case 'up-to-date':
+      showToast('info', t(lang, 'update.upToDate'));
+      break;
+    case 'available':
+    case 'downloading':
+    case 'downloaded':
+      showToast('info', updateStatusText(lang));
+      break;
+    case 'unsupported':
+      showToast('info', t(lang, 'update.unsupported'));
+      break;
+    case 'error':
+      showToast('error', t(lang, 'update.error', { error: res.message ?? '' }));
+      break;
+    default:
+      break;
+  }
+}
+
+async function checkUpdatesManually(): Promise<void> {
+  try {
+    const res = await api.checkForUpdates();
+    updateStatus = res;
+    refreshUpdateSettingsUi();
+    renderSidebarFooter();
+    toastUpdateResult(res);
+  } catch (err) {
+    showToast('error', cleanError(err));
+  }
+}
+
 function renderSidebarFooter(): void {
   const lang = currentLang();
   const s = state.settings;
@@ -415,6 +495,7 @@ function renderSidebarFooter(): void {
   const modeTitle = s.hasApiKey
     ? [s.model, appInfo?.version ? `Sloyka ${appInfo.version}` : ''].filter(Boolean).join(' · ')
     : rankTitle;
+  const updateRow = updateFooterHtml(lang);
   footerEl.innerHTML = `
     <div class="footer-top">
       <div class="ai-mode ${modeClass}" title="${esc(modeTitle)}">
@@ -426,6 +507,7 @@ function renderSidebarFooter(): void {
         <button class="${lang === 'ru' ? 'active' : ''}" data-action="set-ui-lang" data-lang="ru" title="Русский интерфейс">RU</button>
       </div>
     </div>
+    ${updateRow}
     <div style="display:flex;gap:8px">
       <button class="btn btn-sm" style="flex:1;justify-content:center" data-action="rank" ${!s.hasApiKey || rankingBusy ? 'disabled' : ''} title="${esc(rankTitle)}">
         ${icons.bolt} ${rankingBusy ? esc(t(lang, 'mode.ranking')) : esc(t(lang, 'mode.aiRank'))}
@@ -1133,6 +1215,16 @@ function settingsHtml(): string {
           </span>
         </label>
         <div class="test-result" id="test-result"></div>
+        <div class="settings-section-title" style="margin-top:18px">${esc(t(lang, 'settings.sectionUpdates'))}</div>
+        <div class="field">
+          <div class="update-settings-row">
+            <div>
+              <div class="update-version">${esc(t(lang, 'settings.currentVersion', { version: appInfo?.version ?? '' }))}</div>
+              <span class="hint" id="update-status-line">${esc(updateStatusText(lang) || t(lang, 'update.sectionHint'))}</span>
+            </div>
+            <button class="btn btn-sm" type="button" id="btn-check-updates" data-action="check-updates" ${updateStatus.state === 'checking' || updateStatus.state === 'downloading' ? 'disabled' : ''}>${esc(updateStatus.state === 'checking' ? t(lang, 'update.checking') : t(lang, 'update.check'))}</button>
+          </div>
+        </div>
         <div class="about-line" style="margin-top:12px">${esc(about)}</div>
       </div>
       <div class="modal-foot">
@@ -1593,6 +1685,16 @@ function handleEvent(ev: AppEvent): void {
     case 'toast':
       showToast(ev.kind, ev.message);
       break;
+    case 'update-status': {
+      const prev = updateStatus.state;
+      updateStatus = ev.update;
+      renderSidebarFooter();
+      refreshUpdateSettingsUi();
+      if (updateStatus.state === 'downloaded' && prev !== 'downloaded' && updateStatus.version) {
+        showToast('success', t(lang, 'update.readyToast', { version: updateStatus.version }));
+      }
+      break;
+    }
   }
 }
 
@@ -1719,6 +1821,15 @@ function handleAction(action: string, el: HTMLElement, event: Event): void {
     case 'test-connection':
       void testConnection();
       break;
+    case 'check-updates':
+      void checkUpdatesManually();
+      break;
+    case 'install-update':
+      void api
+        .installUpdate()
+        .then(() => showToast('info', tr('update.installing')))
+        .catch((err) => showToast('error', cleanError(err)));
+      break;
     case 'clear-key':
       void clearApiKey();
       break;
@@ -1828,9 +1939,10 @@ function refreshRelativeTimes(): void {
 async function init(): Promise<void> {
   bindEvents();
   try {
-    const [loadedState, info] = await Promise.all([api.getState(), api.getAppInfo()]);
+    const [loadedState, info, upd] = await Promise.all([api.getState(), api.getAppInfo(), api.getUpdateStatus()]);
     state = loadedState;
     appInfo = info;
+    updateStatus = upd;
     selectedDigestId = state.digests[0]?.id ?? null;
     renderAll();
     void refreshBalance();

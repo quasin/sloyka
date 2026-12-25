@@ -104,6 +104,7 @@ export type AppEvent =
   | { type: 'article-updated'; article: Article }
   | { type: 'digest-updated'; digest: Digest }
   | { type: 'ai-progress'; pending: number; done: number; total: number }
+  | { type: 'update-status'; update: UpdateStatus }
   | { type: 'toast'; kind: 'info' | 'success' | 'error'; message: string };
 
 export interface FetchResult {
@@ -144,13 +145,35 @@ export const IPC = {
   openExternal: 'app:open-external',
   getAppInfo: 'app:info',
   pickOpml: 'sources:import-opml',
+  getUpdateStatus: 'updates:status',
+  checkUpdates: 'updates:check',
+  installUpdate: 'updates:install',
 } as const;
+
+export type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'up-to-date'
+  | 'unsupported'
+  | 'error';
+
+export interface UpdateStatus {
+  state: UpdateState;
+  currentVersion: string;
+  version?: string;
+  percent?: number;
+  message?: string;
+}
 
 export interface AppInfo {
   version: string;
   dataDir: string;
   hasEnvKey: boolean;
   platform: string;
+  updatesSupported: boolean;
 }
 
 export interface SloykaApi {
@@ -172,5 +195,8 @@ export interface SloykaApi {
   markAllRead(): Promise<number>;
   openExternal(url: string): Promise<void>;
   getAppInfo(): Promise<AppInfo>;
+  getUpdateStatus(): Promise<UpdateStatus>;
+  checkForUpdates(): Promise<UpdateStatus>;
+  installUpdate(): Promise<void>;
   onEvent(callback: (event: AppEvent) => void): () => void;
 }

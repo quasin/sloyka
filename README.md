@@ -17,6 +17,7 @@ Built with **Electron + TypeScript + DeepSeek** (OpenAI-compatible chat completi
 - **Automatic background refresh** — configurable interval (or 0 to turn it off), auto-summarize of new stories (limit per refresh), auto-ranking of new stories when a key is configured.
 - **Tray icon** — always visible in the system tray with Show / Hide / Refresh / Quit actions; minimizing the window hides it to the tray, clicking the icon brings it back.
 - **Installers for Linux, Windows and macOS** — electron-builder config producing AppImage/deb, NSIS installer and dmg/zip (see Building installers).
+- **Auto-update from GitHub Releases** — packaged AppImage and Windows installer builds check [github.com/quasin/sloyka/releases](https://github.com/quasin/sloyka/releases) on startup and every 6 hours, download new versions in the background and offer a one-click restart (sidebar button, or *Check for updates* in Settings and Help).
 - **Search, filters, unread/starred views** — persistent state in a single JSON file.
 - **English and Russian interface** — switch the UI language with the EN/RU toggle in the sidebar footer or in Settings (Auto follows the system locale). The whole interface, dates, plurals, dialogs, toasts and error messages are localized.
 - **Automatic Russian translation** — with the Russian interface and a DeepSeek key, Sloyka translates every news title and article text into Russian, regenerates existing AI summaries in Russian and writes digests in Russian. The original title and text stay available (translated text has an "Оригинал" expander), and translations are cached in state so switching back to English restores the originals instantly.
@@ -80,6 +81,7 @@ Removing the app does not delete this folder; delete it to reset Sloyka.
 | `npm run dist:linux` | Linux AppImage + `.deb` |
 | `npm run dist:win` | Windows NSIS installer (x64) |
 | `npm run dist:mac` | macOS `.dmg` + `.zip` |
+| `npm run release` | Build for the current platform and publish a GitHub Release (needs `GH_TOKEN`) |
 
 ## Building installers
 
@@ -97,6 +99,15 @@ npm run dist:mac     # release/Sloyka-0.1.0-mac-<arch>.dmg / .zip
 - Bundle contents: `dist/` (main/preload/renderer) + `package.json` in an asar; tray and window icons are shipped via `extraResources` in `resources/assets/`.
 - Icons: `assets/icon.svg` (app icon → `icon.png` 1024, `icon.ico`, `icon.icns`) and `assets/tray*.svg` (tray icons; macOS uses a monochrome template image). Regenerate with `npm run icons`.
 
+## Auto-update
+
+Releases are published to GitHub Releases and consumed by [electron-updater](https://www.electron.build/auto-update) (`publish` in `package.json` points at `quasin/sloyka`).
+
+- On launch (after ~5 s) and every 6 hours a packaged AppImage or Windows NSIS install checks the latest GitHub Release, downloads the update in the background and shows **Restart to update to X.Y.Z** in the sidebar footer. On quit the update is installed automatically (`autoInstallOnAppQuit`).
+- **Settings → Updates** and **Help → Check for Updates…** trigger a manual check and show the current status.
+- Supported builds: **AppImage** on Linux (requires the `APPIMAGE` env var, set by the AppImage runtime) and **Windows NSIS** installer. The `.deb` package, unpacked/dev runs and unsigned macOS builds do not self-update — they report the "update manually from GitHub Releases" message instead.
+- Publishing: bump `version` in `package.json`, commit, tag `v<version>`, push, then run `GH_TOKEN=$(gh auth token) npm run release`. electron-builder uploads the AppImage/deb (or installer), blockmaps, `latest-*.yml` and `app-update.yml` metadata to the GitHub Release.
+
 ## Tray icon
 
 The tray (system notification area) icon is always present while Sloyka runs, independent of the window state. Its menu offers **Show Sloyka**, **Hide to tray**, **Refresh feeds** and **Quit**; clicking the tray icon or launching Sloyka a second time restores the window. Minimizing the window hides it to the tray instead of the taskbar (if no tray icon can be created, e.g. an unsupported desktop environment, the window minimizes normally). Menu labels follow the interface language. Closing the window still quits on Windows/Linux (on macOS the app stays in the Dock, as usual).
@@ -108,6 +119,7 @@ src/
   shared/types.ts        Shared data model + typed IPC contract (SloykaApi)
   main/
     index.ts             App lifecycle, window, tray, IPC handlers, refresh scheduler, AI task orchestration
+    updater.ts           electron-updater wrapper: GitHub Releases checks, download progress, quit-and-install
     store.ts             JSON persistence, dedupe/pruning, settings sanitization
     feeds.ts             RSS/Atom/RDF + OPML parsing, HTML → text, HTTP fetching
     deepseek.ts          OpenAI-compatible chat client: retries, timeouts, JSON extraction, error messages

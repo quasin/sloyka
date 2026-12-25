@@ -285,6 +285,33 @@ const MESSAGES = {
     ru: 'Сохранённый API-ключ удалён — включён локальный режим.',
   },
   'settings.dataDir': { en: 'Data: {dir}', ru: 'Данные: {dir}' },
+  'settings.sectionUpdates': { en: 'Updates', ru: 'Обновления' },
+  'settings.currentVersion': { en: 'Version {version}', ru: 'Версия {version}' },
+
+  'update.check': { en: 'Check for updates', ru: 'Проверить обновления' },
+  'update.checking': { en: 'Checking for updates…', ru: 'Проверяем обновления…' },
+  'update.upToDate': { en: 'You have the latest version', ru: 'У вас последняя версия' },
+  'update.available': { en: 'Update {version} found — downloading…', ru: 'Найдено обновление {version} — загружаем…' },
+  'update.downloading': {
+    en: 'Downloading update {version}… {percent}%',
+    ru: 'Загружаем обновление {version}… {percent}%',
+  },
+  'update.downloaded': { en: 'Update {version} is ready to install', ru: 'Обновление {version} готово к установке' },
+  'update.restart': { en: 'Restart to update to {version}', ru: 'Перезапустить и обновить до {version}' },
+  'update.readyToast': {
+    en: 'Sloyka {version} is ready — restart to update',
+    ru: 'Sloyka {version} готова — перезапустите для обновления',
+  },
+  'update.installing': { en: 'Restarting to install update…', ru: 'Перезапускаем для установки…' },
+  'update.unsupported': {
+    en: 'Auto-update works in AppImage and Windows installer builds; this build must be updated manually from GitHub Releases.',
+    ru: 'Автообновление работает в сборках AppImage и в установщике Windows; эту сборку нужно обновить вручную из GitHub Releases.',
+  },
+  'update.error': { en: 'Update failed: {error}', ru: 'Не удалось обновить: {error}' },
+  'update.sectionHint': {
+    en: 'Sloyka downloads new versions from GitHub Releases in the background.',
+    ru: 'Sloyka сама скачивает новые версии из GitHub Releases в фоне.',
+  },
 
   'addSource.title': { en: 'Add a source', ru: 'Добавить источник' },
   'addSource.subtitle': {

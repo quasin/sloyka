@@ -20,6 +20,9 @@ const api: SloykaApi = {
   markAllRead: () => ipcRenderer.invoke(IPC.markAllRead),
   openExternal: (url) => ipcRenderer.invoke(IPC.openExternal, url),
   getAppInfo: () => ipcRenderer.invoke(IPC.getAppInfo),
+  getUpdateStatus: () => ipcRenderer.invoke(IPC.getUpdateStatus),
+  checkForUpdates: () => ipcRenderer.invoke(IPC.checkUpdates),
+  installUpdate: () => ipcRenderer.invoke(IPC.installUpdate),
   onEvent: (callback: (event: AppEvent) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: AppEvent) => callback(payload);
     ipcRenderer.on('app:event', listener);

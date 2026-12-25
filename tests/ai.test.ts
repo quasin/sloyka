@@ -28,7 +28,6 @@ const settings: Settings = {
   language: 'en',
   uiLanguage: 'en',
   refreshMinutes: 30,
-  maxPerFeed: 25,
   autoSummarize: true,
 };
 

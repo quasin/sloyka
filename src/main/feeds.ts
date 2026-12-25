@@ -361,8 +361,8 @@ export async function fetchFeed(url: string, opts: FetchFeedOptions = {}): Promi
   if (bytes.byteLength > 5_000_000) throw new Error('Feed too large');
   const xml = decodeFeedBytes(bytes, res.headers.get('content-type'));
   const parsed = parseFeed(xml);
-  const maxItems = opts.maxItems ?? 25;
-  parsed.items = parsed.items.slice(0, maxItems);
+  const maxItems = opts.maxItems ?? 0;
+  if (maxItems > 0) parsed.items = parsed.items.slice(0, maxItems);
   return parsed;
 }
 

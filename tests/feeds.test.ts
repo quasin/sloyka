@@ -150,6 +150,9 @@ test('fetchFeed sends headers, checks status, respects maxItems', async () => {
   assert.match(seenHeaders['User-Agent'], /Sloyka/);
   assert.equal(feed.items.length, 2);
 
+  const all = await fetchFeed('https://example.com/rss', { fetchImpl });
+  assert.equal(all.items.length, 3);
+
   const notFound = (async () => new Response('nope', { status: 404, statusText: 'Not Found' })) as unknown as typeof fetch;
   await assert.rejects(fetchFeed('https://example.com/rss', { fetchImpl: notFound }), /HTTP 404 Not Found/);
 

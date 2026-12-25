@@ -238,7 +238,6 @@ const seedState = {
     language: 'en',
     uiLanguage: 'en',
     refreshMinutes: 30,
-    maxPerFeed: 10,
     autoSummarize: true,
   },
   sources: [

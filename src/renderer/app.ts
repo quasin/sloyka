@@ -630,7 +630,7 @@ function cardHtml(a: Article): string {
       <div class="card-meta">
         <span class="card-source"><span class="mini-dot"></span>${esc(a.sourceName)}</span>
         <span class="meta-sep">·</span>
-        <span title="${esc(formatDateTime(a.publishedAt))}">${esc(timeAgo(a.publishedAt))}</span>
+        <span data-rel-time="${a.publishedAt}" title="${esc(formatDateTime(a.publishedAt))}">${esc(timeAgo(a.publishedAt))}</span>
         ${metaCategory ? `<span class="meta-sep">·</span><span>${esc(metaCategory)}</span>` : ''}
         ${a.starred ? `<span class="meta-sep">·</span><span title="${esc(t(lang, 'card.starred'))}">${esc(t(lang, 'card.starred'))}</span>` : ''}
       </div>
@@ -816,7 +816,7 @@ function renderDetail(): void {
       <div class="meta">
         <span class="card-source"><span class="mini-dot"></span>${esc(a.sourceName)}</span>
         <span class="meta-sep">·</span>
-        <span title="${esc(formatDateTime(a.publishedAt))}">${esc(timeAgo(a.publishedAt))}</span>
+        <span data-rel-time="${a.publishedAt}" title="${esc(formatDateTime(a.publishedAt))}">${esc(timeAgo(a.publishedAt))}</span>
         ${a.category && a.category !== 'General' ? `<span class="meta-sep">·</span><span>${esc(a.category)}</span>` : ''}
       </div>
       <button class="icon-btn" data-action="close-detail" title="${esc(t(lang, 'detail.closeTitle'))}">${icons.x}</button>
@@ -910,7 +910,7 @@ function digestCardHtml(d: Digest): string {
                 .map((id) => {
                   const art = state.articles.find((x) => x.id === id);
                   if (!art) return '';
-                  return `<button class="source-chip" data-action="open-article" data-id="${esc(art.id)}" title="${esc(displayTitle(art))}">${esc(art.sourceName)} · ${esc(timeAgo(art.publishedAt))}</button>`;
+                  return `<button class="source-chip" data-action="open-article" data-id="${esc(art.id)}" title="${esc(displayTitle(art))}">${esc(art.sourceName)} · <span data-rel-time="${art.publishedAt}">${esc(timeAgo(art.publishedAt))}</span></button>`;
                 })
                 .join('')}
             </div>
@@ -932,7 +932,7 @@ function renderDigestView(): void {
       ? `<div class="digest-tabs">${state.digests
           .map(
             (d) =>
-              `<button class="digest-tab ${active && d.id === active.id ? 'active' : ''}" data-action="select-digest" data-id="${esc(d.id)}">${esc(truncate(d.title, 44))}<span class="about-line">${esc(timeAgo(d.createdAt))}</span></button>`,
+              `<button class="digest-tab ${active && d.id === active.id ? 'active' : ''}" data-action="select-digest" data-id="${esc(d.id)}">${esc(truncate(d.title, 44))}<span class="about-line" data-rel-time="${d.createdAt}">${esc(timeAgo(d.createdAt))}</span></button>`,
           )
           .join('')}</div>`
       : '';
@@ -1782,6 +1782,15 @@ function syncDraft(target: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEl
   }
 }
 
+function refreshRelativeTimes(): void {
+  renderTopbar();
+  renderSources();
+  document.querySelectorAll<HTMLElement>('[data-rel-time]').forEach((el) => {
+    const ts = Number(el.dataset.relTime);
+    if (Number.isFinite(ts)) el.textContent = timeAgo(ts);
+  });
+}
+
 async function init(): Promise<void> {
   bindEvents();
   try {
@@ -1790,6 +1799,7 @@ async function init(): Promise<void> {
     appInfo = info;
     selectedDigestId = state.digests[0]?.id ?? null;
     renderAll();
+    setInterval(refreshRelativeTimes, 30_000);
   } catch (err) {
     showToast('error', tr('app.loadError', { error: cleanError(err) }));
   }

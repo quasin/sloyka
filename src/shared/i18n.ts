@@ -53,6 +53,8 @@ const MESSAGES = {
   'sources.refreshTitle': { en: 'Refresh this feed', ru: 'Обновить эту ленту' },
   'sources.filterTitle': { en: 'Show only this channel', ru: 'Показать только этот канал' },
   'sources.filterClearTitle': { en: 'Showing only this channel — click to show all', ru: 'Показан только этот канал — нажмите, чтобы показать все' },
+  'sources.collapseCategory': { en: 'Collapse category', ru: 'Свернуть категорию' },
+  'sources.expandCategory': { en: 'Expand category', ru: 'Развернуть категорию' },
 
   'mode.local': { en: 'Local mode · add a key', ru: 'Локальный режим · нужен ключ' },
   'mode.refreshing': { en: 'Refreshing feeds…', ru: 'Обновляем ленты…' },

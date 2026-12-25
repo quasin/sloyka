@@ -263,6 +263,75 @@ textarea {
   gap: 2px;
 }
 
+.source-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.source-group + .source-group {
+  margin-top: 6px;
+}
+
+.source-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.source-group-head:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+}
+
+.source-group-chevron {
+  flex: 0 0 12px;
+  transition: transform 0.15s;
+}
+
+.source-group.collapsed .source-group-chevron {
+  transform: rotate(-90deg);
+}
+
+.source-group-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.source-group-count {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--dim);
+  opacity: 0.8;
+}
+
+.source-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.source-group.collapsed .source-group-items {
+  display: none;
+}
+
 .source-row {
   display: flex;
   align-items: center;

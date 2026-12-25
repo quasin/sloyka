@@ -18,6 +18,7 @@ import type {
   SerializedState,
   Settings,
   SloykaApi,
+  Source,
   UpdateStatus,
 } from '../shared/types';
 
@@ -117,6 +118,28 @@ let settingsDraft: SettingsDraft | null = null;
 let confirmHandler: (() => void | Promise<void>) | null = null;
 let reloading = false;
 let reloadQueued = false;
+
+const COLLAPSED_CATEGORIES_KEY = 'sloyka.collapsedSourceCategories';
+const collapsedCategories = loadCollapsedCategories();
+
+function loadCollapsedCategories(): Set<string> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_CATEGORIES_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsedCategories(): void {
+  try {
+    localStorage.setItem(COLLAPSED_CATEGORIES_KEY, JSON.stringify([...collapsedCategories]));
+  } catch {
+    /* ignore storage failures */
+  }
+}
 
 // ---------------------------------------------------------------------------
 // i18n helpers
@@ -331,29 +354,23 @@ function renderNav(): void {
     .join('');
 }
 
-function renderSources(): void {
+function renderSourceRow(src: Source): string {
   const lang = currentLang();
-  if (state.sources.length === 0) {
-    sourceListEl.innerHTML = `<div class="about-line" style="padding: 8px 12px">${esc(tr('sources.empty'))}</div>`;
-    return;
+  const count = state.articles.filter((a) => a.sourceId === src.id).length;
+  const initial = (src.name.trim()[0] ?? '?').toUpperCase();
+  let meta: string;
+  let metaClass = '';
+  if (src.lastError) {
+    meta = t(lang, 'sources.errorPrefix', { message: truncate(src.lastError, 46) });
+    metaClass = 'error';
+  } else if (src.lastFetchedAt) {
+    meta = `${storiesLabel(lang, count)} · ${timeAgo(src.lastFetchedAt)}`;
+  } else {
+    meta = `${storiesLabel(lang, count)} · ${t(lang, 'sources.notFetched')}`;
   }
-  sourceListEl.innerHTML = state.sources
-    .map((src) => {
-      const count = state.articles.filter((a) => a.sourceId === src.id).length;
-      const initial = (src.name.trim()[0] ?? '?').toUpperCase();
-      let meta: string;
-      let metaClass = '';
-      if (src.lastError) {
-        meta = t(lang, 'sources.errorPrefix', { message: truncate(src.lastError, 46) });
-        metaClass = 'error';
-      } else if (src.lastFetchedAt) {
-        meta = `${storiesLabel(lang, count)} · ${timeAgo(src.lastFetchedAt)}`;
-      } else {
-        meta = `${storiesLabel(lang, count)} · ${t(lang, 'sources.notFetched')}`;
-      }
-      const active = sourceFilter === src.id;
-      const busy = sourceRefreshing.has(src.id);
-      return `
+  const active = sourceFilter === src.id;
+  const busy = sourceRefreshing.has(src.id);
+  return `
       <div class="source-row ${src.enabled ? '' : 'disabled'} ${active ? 'active' : ''}">
         <button class="source-dot ${busy ? 'busy' : ''}" data-action="refresh-source" data-id="${esc(src.id)}" title="${esc(t(lang, 'sources.refreshTitle'))}" aria-label="${esc(t(lang, 'sources.refreshTitle'))}">${esc(initial)}</button>
         <button class="source-info" data-action="filter-source" data-id="${esc(src.id)}" title="${esc(active ? t(lang, 'sources.filterClearTitle') : t(lang, 'sources.filterTitle'))}">
@@ -365,6 +382,35 @@ function renderSources(): void {
           <button class="source-remove" data-action="remove-source" data-id="${esc(src.id)}" title="${esc(t(lang, 'sources.removeTitle'))}">
             <svg viewBox="0 0 24 24" width="13" height="13"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
+        </div>
+      </div>`;
+}
+
+function renderSources(): void {
+  if (state.sources.length === 0) {
+    sourceListEl.innerHTML = `<div class="about-line" style="padding: 8px 12px">${esc(tr('sources.empty'))}</div>`;
+    return;
+  }
+  const groups = new Map<string, Source[]>();
+  for (const src of state.sources) {
+    const category = (src.category ?? '').trim() || 'General';
+    const list = groups.get(category);
+    if (list) list.push(src);
+    else groups.set(category, [src]);
+  }
+  sourceListEl.innerHTML = [...groups.entries()]
+    .map(([category, sources]) => {
+      const collapsed = collapsedCategories.has(category);
+      const toggleTitle = collapsed ? tr('sources.expandCategory') : tr('sources.collapseCategory');
+      return `
+      <div class="source-group ${collapsed ? 'collapsed' : ''}" data-category="${esc(category)}">
+        <button class="source-group-head" data-action="toggle-category" data-category="${esc(category)}" title="${esc(toggleTitle)}" aria-expanded="${collapsed ? 'false' : 'true'}">
+          <svg class="source-group-chevron" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+          <span class="source-group-name">${esc(category)}</span>
+          <span class="source-group-count">${sources.length}</span>
+        </button>
+        <div class="source-group-items">
+          ${sources.map((src) => renderSourceRow(src)).join('')}
         </div>
       </div>`;
     })
@@ -1709,6 +1755,15 @@ function handleAction(action: string, el: HTMLElement, event: Event): void {
     case 'filter-source':
       toggleSourceFilter(id);
       break;
+    case 'toggle-category': {
+      const category = el.dataset.category ?? '';
+      if (!category) break;
+      if (collapsedCategories.has(category)) collapsedCategories.delete(category);
+      else collapsedCategories.add(category);
+      saveCollapsedCategories();
+      renderSources();
+      break;
+    }
     case 'refresh-source':
       void refreshSourceNow(id);
       break;

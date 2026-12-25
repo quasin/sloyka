@@ -1282,7 +1282,7 @@ function openAddSource(): void {
   confirmHandler = null;
   modalRootEl.innerHTML = `
   <div class="modal-backdrop" data-action="dismiss-modal">
-    <div class="modal narrow" role="dialog" aria-modal="true" aria-label="${esc(t(lang, 'addSource.title'))}">
+    <div class="modal narrow add-source-modal" role="dialog" aria-modal="true" aria-label="${esc(t(lang, 'addSource.title'))}">
       <div class="modal-head">
         <div>
           <h2>${esc(t(lang, 'addSource.title'))}</h2>
@@ -1302,7 +1302,10 @@ function openAddSource(): void {
           </div>
           <div class="field">
             <label for="src-cat">${esc(t(lang, 'addSource.category'))} <span style="color:var(--dim);font-weight:400">${esc(t(lang, 'addSource.optional'))}</span></label>
-            <input id="src-cat" name="category" type="text" placeholder="${esc(t(lang, 'addSource.categoryPlaceholder'))}" autocomplete="off" />
+            <div class="combo-wrap">
+              <input id="src-cat" name="category" type="text" placeholder="${esc(t(lang, 'addSource.categoryPlaceholder'))}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="src-cat-suggestions" />
+              <div id="src-cat-suggestions" class="combo-suggestions hidden" role="listbox" aria-label="${esc(t(lang, 'addSource.categorySuggestions'))}"></div>
+            </div>
           </div>
           <div id="add-source-error" class="alert hidden"></div>
         </div>
@@ -1316,6 +1319,130 @@ function openAddSource(): void {
     </div>
   </div>`;
   (modalRootEl.querySelector('#src-url') as HTMLInputElement | null)?.focus();
+  setupCategorySuggestions();
+}
+
+function existingCategoryNames(): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const src of state.sources) {
+    const name = (src.category ?? '').trim() || 'General';
+    const key = name.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+  }
+  const locale = currentLang() === 'ru' ? 'ru' : 'en';
+  names.sort((a, b) => a.localeCompare(b, locale, { sensitivity: 'base' }));
+  return names;
+}
+
+function setupCategorySuggestions(): void {
+  const input = modalRootEl.querySelector('#src-cat') as HTMLInputElement | null;
+  const list = modalRootEl.querySelector('#src-cat-suggestions') as HTMLDivElement | null;
+  if (!input || !list) return;
+  const all = existingCategoryNames();
+  let items: string[] = [];
+  let active = -1;
+
+  const closeList = (): void => {
+    list.classList.add('hidden');
+    list.innerHTML = '';
+    items = [];
+    active = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  };
+
+  const renderList = (query: string): void => {
+    list.innerHTML = items
+      .map((name, index) => {
+        const isActive = index === active;
+        const body =
+          query.length > 0
+            ? `<span class="combo-prefix">${esc(name.slice(0, query.length))}</span><span class="combo-rest">${esc(name.slice(query.length))}</span>`
+            : `<span>${esc(name)}</span>`;
+        return `<div class="combo-item ${isActive ? 'active' : ''}" role="option" id="src-cat-option-${index}" data-index="${index}" aria-selected="${isActive ? 'true' : 'false'}">${body}</div>`;
+      })
+      .join('');
+    list.classList.remove('hidden');
+    input.setAttribute('aria-expanded', 'true');
+    if (active >= 0) input.setAttribute('aria-activedescendant', `src-cat-option-${active}`);
+    else input.removeAttribute('aria-activedescendant');
+  };
+
+  const openList = (): void => {
+    const raw = input.value;
+    const trimmed = raw.trimStart();
+    const query = trimmed.toLocaleLowerCase();
+    if (!all.length) {
+      closeList();
+      return;
+    }
+    const next = all.filter((name) => name.toLocaleLowerCase().startsWith(query));
+    if (!next.length || (query.length > 0 && next.length === 1 && next[0].toLocaleLowerCase() === query)) {
+      closeList();
+      return;
+    }
+    items = next;
+    active = 0;
+    renderList(trimmed);
+  };
+
+  const choose = (index: number): void => {
+    const value = items[index];
+    if (!value) return;
+    input.value = value;
+    input.setSelectionRange(value.length, value.length);
+    closeList();
+  };
+
+  input.addEventListener('input', openList);
+  input.addEventListener('focus', openList);
+  input.addEventListener('blur', () => {
+    // Let a click on a suggestion land before hiding the list.
+    setTimeout(() => {
+      if (document.activeElement !== input) closeList();
+    }, 0);
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    const open = !list.classList.contains('hidden') && items.length > 0;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) {
+        openList();
+        return;
+      }
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      active = (active + delta + items.length) % items.length;
+      renderList(input.value.trimStart());
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      if (!open) return;
+      e.preventDefault();
+      e.stopPropagation();
+      choose(active >= 0 ? active : 0);
+      return;
+    }
+    if (e.key === 'Escape' && open) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeList();
+    }
+  });
+
+  list.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+  });
+  list.addEventListener('click', (e) => {
+    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('.combo-item');
+    if (!target) return;
+    const index = Number(target.dataset.index);
+    if (Number.isInteger(index)) choose(index);
+  });
 }
 
 function openConfirm(title: string, message: string, confirmLabel: string, danger: boolean, onConfirm: () => void | Promise<void>): void {

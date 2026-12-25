@@ -324,6 +324,7 @@ const MESSAGES = {
   'addSource.namePlaceholder': { en: 'Detected from the feed title', ru: 'Определится из названия ленты' },
   'addSource.category': { en: 'Category', ru: 'Категория' },
   'addSource.categoryPlaceholder': { en: 'Tech, World, Business…', ru: 'Технологии, Мир, Бизнес…' },
+  'addSource.categorySuggestions': { en: 'Existing categories', ru: 'Существующие категории' },
   'addSource.add': { en: 'Add source', ru: 'Добавить источник' },
   'addSource.verifying': { en: 'Verifying feed…', ru: 'Проверяем ленту…' },
   'addSource.urlRequired': { en: 'Please enter a feed URL.', ru: 'Введите URL ленты.' },

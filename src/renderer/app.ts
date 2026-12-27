@@ -59,6 +59,7 @@ const icons = {
     '<svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>',
   refresh: '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M20 11a8 8 0 10-2.3 5.7M20 5v6h-6"/></svg>',
   x: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  back: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M15 5l-7 7 7 7"/></svg>',
   external:
     '<svg viewBox="0 0 24 24" width="14" height="14"><path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/></svg>',
   trash:
@@ -110,6 +111,8 @@ let unreadOnly = false;
 let sourceFilter: string | null = null;
 const sourceRefreshing = new Set<string>();
 const fullTextInFlight = new Set<string>();
+const fullTextTranslateInFlight = new Set<string>();
+let readerId: string | null = null;
 let refreshing = false;
 let refreshProgress: { done: number; total: number; sourceName: string } | null = null;
 let aiProgress: { pending: number; done: number; total: number } | null = null;
@@ -188,6 +191,7 @@ const digestViewEl = byId<HTMLElement>('digest-view');
 const articleListEl = byId<HTMLDivElement>('article-list');
 const detailEl = byId<HTMLElement>('detail');
 const detailBackdropEl = byId<HTMLDivElement>('detail-backdrop');
+const readerViewEl = byId<HTMLElement>('reader-view');
 const modalRootEl = byId<HTMLDivElement>('modal-root');
 const toastsEl = byId<HTMLDivElement>('toasts');
 
@@ -969,20 +973,48 @@ function detailAiPanel(a: Article): string {
     </div>`;
 }
 
+function fullTextFrameUrl(a: Article): string {
+  const useRu = currentLang() === 'ru' && a.fullTextRuStatus === 'done';
+  const version = useRu ? (a.fullTextRuSavedAt ?? a.fullTextSavedAt ?? 0) : (a.fullTextSavedAt ?? 0);
+  return `sloyka-fulltext://article/${encodeURIComponent(a.id)}?lang=${useRu ? 'ru' : 'orig'}&v=${version}`;
+}
+
+function fullTextTranslationChip(a: Article): string {
+  const lang = currentLang();
+  if (lang !== 'ru') return '';
+  if (a.fullTextRuStatus === 'pending' || fullTextTranslateInFlight.has(a.id)) {
+    return `<span class="chip translation pending">${esc(t(lang, 'tr.pending'))}</span>`;
+  }
+  if (a.fullTextRuStatus === 'done' && a.fullTextRuTranslated) {
+    return `<span class="chip translation">${esc(t(lang, 'tr.chip'))}</span>`;
+  }
+  return '';
+}
+
+function fullTextTranslationErrorHtml(a: Article): string {
+  const lang = currentLang();
+  if (lang !== 'ru' || a.fullTextRuStatus !== 'error') return '';
+  return `<div class="alert" style="margin-bottom:10px">${esc(t(lang, 'fulltext.translateFailed', { error: a.fullTextRuError ?? '' }))}</div><button class="btn btn-sm" data-action="translate-fulltext" data-id="${esc(a.id)}">${esc(t(lang, 'fulltext.translateRetry'))}</button>`;
+}
+
 function detailFullTextPanel(a: Article): string {
   const lang = currentLang();
   const status = a.fullTextStatus;
   const busy = fullTextInFlight.has(a.id);
-  const frameUrl = `sloyka-fulltext://article/${encodeURIComponent(a.id)}?v=${a.fullTextSavedAt ?? 0}`;
   let body: string;
   if (status === 'done') {
     const saved = a.fullTextSavedAt ? formatDateTime(a.fullTextSavedAt) : '—';
+    const transError = fullTextTranslationErrorHtml(a);
     body = `
       <div class="fulltext-toolbar">
         <span class="about-line">${esc(t(lang, 'fulltext.savedNote', { time: saved }))}</span>
-        <button class="btn btn-sm btn-ghost" data-action="refresh-fulltext" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icons.refresh} ${esc(t(lang, 'fulltext.refresh'))}</button>
+        <span class="fulltext-toolbar-actions">
+          <button class="btn btn-sm btn-primary" data-action="open-reader" data-id="${esc(a.id)}">${icons.layers} ${esc(t(lang, 'fulltext.readInWindow'))}</button>
+          <button class="btn btn-sm btn-ghost" data-action="refresh-fulltext" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icons.refresh} ${esc(t(lang, 'fulltext.refresh'))}</button>
+        </span>
       </div>
-      <iframe class="fulltext-frame" sandbox="" loading="eager" referrerpolicy="no-referrer" src="${esc(frameUrl)}" title="${esc(t(lang, 'fulltext.title'))}"></iframe>`;
+      ${transError}
+      <iframe class="fulltext-frame" sandbox="" loading="eager" referrerpolicy="no-referrer" src="${esc(fullTextFrameUrl(a))}" title="${esc(t(lang, 'fulltext.title'))}"></iframe>`;
   } else if (status === 'error' && !busy) {
     body = `<div class="alert">${esc(t(lang, 'fulltext.failed', { error: a.fullTextError ?? '' }))}</div><button class="btn btn-sm" data-action="refresh-fulltext" data-id="${esc(a.id)}">${esc(t(lang, 'fulltext.retry'))}</button>`;
   } else if (status === 'pending' || busy) {
@@ -996,6 +1028,7 @@ function detailFullTextPanel(a: Article): string {
     <div class="panel fulltext-panel">
       <div class="panel-head">
         <div class="panel-title">${icons.layers} ${esc(t(lang, 'fulltext.title'))}</div>
+        ${fullTextTranslationChip(a)}
       </div>
       ${body}
     </div>`;
@@ -1005,9 +1038,11 @@ async function requestFullText(id: string, force = false): Promise<void> {
   if (fullTextInFlight.has(id)) return;
   fullTextInFlight.add(id);
   if (selectedId === id) renderDetail();
+  if (readerId === id) renderReader();
   try {
     const updated = await api.fetchFullArticle(id, force);
     applyLocalArticle(updated);
+    maybeTranslateFullText(updated);
   } catch (err) {
     const failed = state.articles.find((a) => a.id === id);
     if (failed?.fullTextStatus === 'error') applyLocalArticle(failed);
@@ -1015,6 +1050,7 @@ async function requestFullText(id: string, force = false): Promise<void> {
   } finally {
     fullTextInFlight.delete(id);
     if (selectedId === id) renderDetail();
+    if (readerId === id) renderReader();
   }
 }
 
@@ -1023,6 +1059,111 @@ function maybeLoadFullText(a: Article): void {
   if (!state.settings.hasMcpKey) return;
   if (fullTextInFlight.has(a.id)) return;
   void requestFullText(a.id, false);
+}
+
+async function requestFullTextTranslation(id: string, force = false): Promise<void> {
+  if (fullTextTranslateInFlight.has(id)) return;
+  fullTextTranslateInFlight.add(id);
+  if (selectedId === id) renderDetail();
+  if (readerId === id) renderReader();
+  try {
+    const updated = await api.translateFullArticle(id, force);
+    applyLocalArticle(updated);
+  } catch (err) {
+    showToast('error', cleanError(err));
+  } finally {
+    fullTextTranslateInFlight.delete(id);
+    if (selectedId === id) renderDetail();
+    if (readerId === id) renderReader();
+  }
+}
+
+function maybeTranslateFullText(a: Article): void {
+  if (currentLang() !== 'ru') return;
+  if (!state.settings.hasApiKey) return;
+  if (a.fullTextStatus !== 'done') return;
+  if (a.fullTextRuStatus === 'done' || a.fullTextRuStatus === 'pending' || a.fullTextRuStatus === 'error') return;
+  if (fullTextTranslateInFlight.has(a.id)) return;
+  void requestFullTextTranslation(a.id, false);
+}
+
+// ---------------------------------------------------------------------------
+// Full-article reader inside the main window
+// ---------------------------------------------------------------------------
+
+function readerFullTextBody(a: Article): string {
+  const lang = currentLang();
+  const busy = fullTextInFlight.has(a.id);
+  if (a.fullTextStatus === 'done') {
+    const transError = fullTextTranslationErrorHtml(a);
+    return `${transError}<iframe class="reader-frame" sandbox="" loading="eager" referrerpolicy="no-referrer" src="${esc(fullTextFrameUrl(a))}" title="${esc(displayTitle(a))}"></iframe>`;
+  }
+  if (a.fullTextStatus === 'error' && !busy) {
+    return `<div class="reader-status"><div class="alert">${esc(t(lang, 'fulltext.failed', { error: a.fullTextError ?? '' }))}</div><button class="btn btn-sm" data-action="refresh-fulltext" data-id="${esc(a.id)}">${esc(t(lang, 'fulltext.retry'))}</button></div>`;
+  }
+  if (a.fullTextStatus === 'pending' || busy) {
+    return `<div class="reader-status"><div class="skeleton"><span></span><span></span><span></span></div><p class="about-line">${esc(t(lang, 'fulltext.loading'))}</p></div>`;
+  }
+  if (!state.settings.hasMcpKey) {
+    return `<div class="reader-status"><p class="about-line">${esc(t(lang, 'fulltext.noKeyHint'))}</p><button class="btn btn-sm" data-action="settings">${esc(t(lang, 'fulltext.openSettings'))}</button></div>`;
+  }
+  return `<div class="reader-status"><p class="about-line">${esc(t(lang, 'fulltext.loading'))}</p></div>`;
+}
+
+function renderReader(): void {
+  if (!readerId) {
+    readerViewEl.classList.add('hidden');
+    readerViewEl.innerHTML = '';
+    return;
+  }
+  const a = state.articles.find((x) => x.id === readerId);
+  if (!a) {
+    readerId = null;
+    renderReader();
+    return;
+  }
+  const lang = currentLang();
+  const url = safeUrl(a.link);
+  const busy = fullTextInFlight.has(a.id);
+  readerViewEl.classList.remove('hidden');
+  readerViewEl.innerHTML = `
+    <div class="reader-head">
+      <div class="reader-head-main">
+        <button class="icon-btn" data-action="close-reader" title="${esc(t(lang, 'fulltext.back'))}">${icons.back}</button>
+        <div class="reader-head-text">
+          <div class="reader-title">${esc(displayTitle(a))}</div>
+          <div class="meta reader-meta">
+            <span class="card-source"><span class="mini-dot"></span>${esc(a.sourceName)}</span>
+            <span class="meta-sep">·</span>
+            <span>${esc(formatDateTime(a.publishedAt))}</span>
+            ${fullTextTranslationChip(a)}
+          </div>
+        </div>
+      </div>
+      <div class="reader-actions">
+        <button class="btn btn-sm btn-ghost" data-action="refresh-fulltext" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icons.refresh} ${esc(t(lang, 'fulltext.refresh'))}</button>
+        ${
+          url
+            ? `<button class="btn btn-sm btn-ghost" data-action="open-original" data-url="${esc(url)}">${icons.external} ${esc(t(lang, 'detail.openOriginal'))}</button>`
+            : ''
+        }
+      </div>
+    </div>
+    <div class="reader-body">${readerFullTextBody(a)}</div>`;
+}
+
+function openReader(id: string): void {
+  const article = state.articles.find((a) => a.id === id);
+  if (!article) return;
+  readerId = id;
+  renderReader();
+  maybeLoadFullText(article);
+  maybeTranslateFullText(article);
+}
+
+function closeReader(): void {
+  readerId = null;
+  renderReader();
 }
 
 function renderDetail(): void {
@@ -1075,6 +1216,7 @@ function renderDetail(): void {
       </div>
       <div class="detail-actions">
         ${url ? `<button class="btn btn-primary btn-sm" data-action="open-original" data-url="${esc(url)}">${icons.external} ${esc(t(lang, 'detail.openOriginal'))}</button>` : ''}
+        <button class="btn btn-sm" data-action="open-reader" data-id="${esc(a.id)}">${icons.layers} ${esc(t(lang, 'fulltext.openInWindow'))}</button>
         <button class="btn btn-sm ${a.starred ? 'starred' : ''}" data-action="star" data-id="${esc(a.id)}">${icons.star} ${esc(a.starred ? t(lang, 'detail.starred') : t(lang, 'detail.star'))}</button>
         ${
           a.aiStatus !== 'pending'
@@ -1626,6 +1768,7 @@ async function selectArticle(id: string): Promise<void> {
   renderList();
   renderDetail();
   maybeLoadFullText(article);
+  maybeTranslateFullText(article);
   if (!article.read) {
     try {
       const updated = await api.updateArticle(id, { read: true });
@@ -1641,7 +1784,14 @@ function applyLocalArticle(updated: Article): void {
   if (idx >= 0) state.articles[idx] = updated;
   renderNav();
   renderTopbar();
-  if (selectedId === updated.id) renderDetail();
+  if (selectedId === updated.id) {
+    renderDetail();
+    maybeTranslateFullText(updated);
+  }
+  if (readerId === updated.id) {
+    renderReader();
+    maybeTranslateFullText(updated);
+  }
   if (view === 'digest') {
     renderDigestView();
   } else {
@@ -1901,6 +2051,7 @@ function renderAll(): void {
   renderStatusStrip();
   renderList();
   renderDetail();
+  renderReader();
 }
 
 function handleEvent(ev: AppEvent): void {
@@ -1988,6 +2139,7 @@ function handleAction(action: string, el: HTMLElement, event: Event): void {
       if (next && (next !== view || sourceFilter !== null)) {
         view = next;
         sourceFilter = null;
+        closeReader();
         closeDetailSilently();
         renderAll();
       }
@@ -2050,6 +2202,15 @@ function handleAction(action: string, el: HTMLElement, event: Event): void {
       break;
     case 'close-detail':
       closeDetail();
+      break;
+    case 'open-reader':
+      openReader(id);
+      break;
+    case 'close-reader':
+      closeReader();
+      break;
+    case 'translate-fulltext':
+      void requestFullTextTranslation(id, true);
       break;
     case 'star':
       event.stopPropagation();
@@ -2191,6 +2352,8 @@ function bindEvents(): void {
     if (e.key === 'Escape') {
       if (modalRootEl.innerHTML.trim()) {
         closeModal();
+      } else if (readerId) {
+        closeReader();
       } else if (selectedId) {
         closeDetail();
       }

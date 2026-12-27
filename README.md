@@ -13,7 +13,7 @@ Built with **Electron + TypeScript + DeepSeek** (OpenAI-compatible chat completi
 - **For You ranking** — stories sorted by AI relevance to your personal interest profile; "AI Rank" re-scores the latest 50 on demand.
 - **AI Digest** — one click turns your top stories into a themed personal briefing with sections, item insights and clickable links back to each source. Digests are saved as history.
 - **Local mode** — without an API key Sloyka still works: summaries, tags and a grouped digest are generated locally with an extractive summarizer. Every AI panel is clearly labelled as local vs. DeepSeek.
-- **Reader drawer** — full excerpt, hero image, AI briefing, star, open-original, re-summarize.
+- **Reader drawer & full article** — full excerpt, hero image, AI briefing, star, open-original, re-summarize. With a 2Captcha MCP key Sloyka also renders the full article page into a single-file HTML (images and CSS inlined), strips cookie banners, popups and ad containers, saves it locally, and opens it in a large reader inside the main window ("Полная новость" / "Full article"). With the Russian interface and a DeepSeek key the full article is translated into Russian as well.
 - **Automatic background refresh** — configurable interval (or 0 to turn it off), auto-summarize of new stories (limit per refresh), auto-ranking of new stories when a key is configured.
 - **Tray icon** — always visible in the system tray with Show / Hide / Refresh / Quit actions; minimizing the window hides it to the tray, clicking the icon brings it back.
 - **Installers for Linux, Windows and macOS** — electron-builder config producing AppImage/deb, NSIS installer and dmg/zip (see Building installers).
@@ -164,7 +164,8 @@ DeepSeek integration details:
 - Articles store the feed-provided text (up to 6000 chars); Sloyka does not scrape full article pages behind paywalls.
 - The API key is stored in `state.json` (mode 0600), not in the OS keychain.
 - Feed titles/descriptions vary widely; the parser handles RSS 2.0, Atom 1.0 and RSS 1.0/RDF, but a non-standard feed may still need to be added manually and verified (the Add Source dialog tests the feed before saving).
-- Russian translation covers the article title and up to ~3500 characters of feed text; the full original remains accessible via "Оригинал" / "Open original".
+- Russian translation covers the article title, up to ~3500 characters of feed text, and (when a full article has been loaded) its readable text blocks; the full original remains accessible via "Оригинал" / "Open original".
+- Full-article cleanup removes cookie banners, popups and common ad containers/iframes by DOM structure and heuristics; unusual site-specific popups may still require clicking "Refresh" after the site changes its markup.
 - Translation and re-summarizing existing stories on first switch to Russian consume DeepSeek tokens (bounded to the 12–15 most recent stories per switch/save).
 - Verified against local feed servers and a mock DeepSeek server in tests; a live DeepSeek key was not available in the build environment.
 

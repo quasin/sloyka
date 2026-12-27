@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchFullTextSingleHtml, inlineHtml } from '../src/main/fulltext';
+import {
+  cleanArticleHtml,
+  fetchFullTextSingleHtml,
+  inlineHtml,
+  translateArticleHtml,
+} from '../src/main/fulltext';
 import { createEmptyState, DEFAULT_SETTINGS, sanitizeSettings, serializeState } from '../src/main/store';
 
 const PNG_BYTES = new Uint8Array([1, 2, 3]);
@@ -68,10 +73,88 @@ test('inlineHtml inlines stylesheets, CSS urls and images into one static HTML f
   assert.ok(!out.includes('/img/a.jpg'));
   assert.ok(out.includes('<base href="https://news.test/story">'));
   assert.ok(out.includes("Content-Security-Policy"));
+  assert.ok(out.includes('sloyka-clean'));
   assert.equal(res.stats.stylesheets, 1);
   assert.equal(res.stats.inlineStylesheets, 1);
   assert.equal(res.stats.images, 2);
   assert.equal(res.stats.inlineImages, 2);
+});
+
+test('cleanArticleHtml removes cookie banners, popups and ads but keeps article content', () => {
+  const html = `<!doctype html><html><head><title>Story</title></head><body>
+  <div id="cookieConsent" class="cookie-consent"><p>Сайт 3DNews использует файлы cookie и сервисы аналитики.</p><button>Принять</button></div>
+  <div class="modal-popup" role="dialog" aria-modal="true"><p>Subscribe to our newsletter!</p><button>Close</button></div>
+  <div class="nomargins ad _revsingle" id="ad-zone"><img src="https://ads.test/banner.png"></div>
+  <div class="content-ads"><div data-placement="menu" class="ad-zone czone_216" data-zone-id="216">Ad slot</div></div>
+  <ins class="adsbygoogle" data-ad-client="ca-pub-1"></ins>
+  <iframe id="google_ads_iframe_1" src="https://googleads.g.doubleclick.net/pagead/ads"></iframe>
+  <iframe class="youtube-player" src="https://www.youtube.com/embed/abc"></iframe>
+  <article>
+    <h1>Real headline</h1>
+    <p>Real article text that must stay intact.</p>
+    <figure><img src="https://news.test/img/pic.jpg"></figure>
+  </article>
+  </body></html>`;
+
+  const out = cleanArticleHtml(html);
+  assert.ok(out.includes('Real headline'));
+  assert.ok(out.includes('Real article text that must stay intact.'));
+  assert.ok(out.includes('https://news.test/img/pic.jpg'));
+  assert.ok(!out.includes('cookieConsent'));
+  assert.ok(!out.includes('использует файлы cookie'));
+  assert.ok(!out.includes('Subscribe to our newsletter'));
+  assert.ok(!out.includes('ad-zone'));
+  assert.ok(!out.includes('adsbygoogle'));
+  assert.ok(!out.includes('google_ads_iframe'));
+  assert.ok(!out.includes('https://ads.test/banner.png'));
+  assert.ok(out.includes('youtube.com/embed/abc'));
+});
+
+test('cleanArticleHtml removes generic cookie banners detected by text', () => {
+  const html = `<html><body>
+  <div class="notice-box"><p>We use cookies to improve this site. Accept all cookies?</p><button>Accept</button></div>
+  <article><p>Article body stays readable.</p></article>
+  </body></html>`;
+  const out = cleanArticleHtml(html);
+  assert.ok(!out.includes('Accept all cookies'));
+  assert.ok(out.includes('Article body stays readable.'));
+});
+
+test('translateArticleHtml replaces English blocks, keeps media and skips Russian blocks', async () => {
+  const html =
+    '<!doctype html><html lang="en"><head><title>T</title></head><body><article>' +
+    '<h1>Hello headline</h1>' +
+    '<p>Some English paragraph with <a href="/x">a link</a>.</p>' +
+    '<p>Русский текст без перевода.</p>' +
+    '<figure><img src="data:image/png;base64,AQID"></figure>' +
+    '</article></body></html>';
+  const calls: string[][] = [];
+  const res = await translateArticleHtml(html, {
+    translate: async (texts) => {
+      calls.push(texts);
+      return texts.map((t) => `RU: ${t}`);
+    },
+  });
+  assert.equal(res.translated, true);
+  assert.ok(res.html.includes('RU: Hello headline'));
+  assert.ok(res.html.includes('RU: Some English paragraph'));
+  assert.ok(!calls.flat().some((t) => /Русский/.test(t)));
+  assert.ok(res.html.includes('data:image/png;base64,AQID'));
+  assert.match(res.html, /<html[^>]*lang="ru"/);
+});
+
+test('translateArticleHtml leaves already-Russian HTML unchanged', async () => {
+  const html = '<html><body><article><h1>Русский заголовок</h1><p>Русский текст новости.</p></article></body></html>';
+  let called = false;
+  const res = await translateArticleHtml(html, {
+    translate: async (texts) => {
+      called = true;
+      return texts;
+    },
+  });
+  assert.equal(called, false);
+  assert.equal(res.translated, false);
+  assert.equal(res.html, html);
 });
 
 test('fetchFullTextSingleHtml drives browser tools over MCP and returns single-file HTML', async () => {

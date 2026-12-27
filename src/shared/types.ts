@@ -48,6 +48,12 @@ export interface Article {
   fullTextStatus?: FullTextStatus;
   fullTextError?: string;
   fullTextSavedAt?: number;
+  /** Status of the Russian translation of the saved full article HTML. */
+  fullTextRuStatus?: FullTextStatus;
+  fullTextRuError?: string;
+  fullTextRuSavedAt?: number;
+  /** True when the Russian full-article file was produced by translation (not an already-Russian page). */
+  fullTextRuTranslated?: boolean;
 }
 
 export type FullTextStatus = 'pending' | 'done' | 'error';
@@ -150,6 +156,7 @@ export const IPC = {
   refreshSource: 'feeds:refresh-source',
   summarizeArticle: 'ai:summarize',
   fetchFullArticle: 'fulltext:fetch',
+  translateFullArticle: 'fulltext:translate',
   rankArticles: 'ai:rank',
   generateDigest: 'ai:digest',
   deleteDigest: 'digest:delete',
@@ -203,6 +210,7 @@ export interface SloykaApi {
   refreshSource(id: string): Promise<FetchResult>;
   summarizeArticle(id: string, force?: boolean): Promise<Article>;
   fetchFullArticle(id: string, force?: boolean): Promise<Article>;
+  translateFullArticle(id: string, force?: boolean): Promise<Article>;
   rankArticles(): Promise<{ updated: number }>;
   generateDigest(): Promise<Digest>;
   deleteDigest(id: string): Promise<void>;

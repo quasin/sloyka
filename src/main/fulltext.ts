@@ -60,6 +60,15 @@ const BROWSER_UA =
 const CSP_META =
   '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob: https: http:; style-src \'unsafe-inline\' data:; font-src data: https: http:; media-src data: https: http:;">';
 
+const CLEAN_STYLE =
+  '<style id="sloyka-clean">' +
+  '#cookieConsent,[id*="cookie" i],[class*="cookie-consent" i],[class*="cookie-banner" i],[class*="cookie-notice" i],' +
+  '#onetrust-consent-sdk,#didomi-host,.qc-cmp2-container,.cc-window,.cc-banner,' +
+  '[id*="gdpr" i],[class*="gdpr-banner" i],[class*="popup" i],[class*="lightbox" i],' +
+  '[id*="adfox" i],[class*="ad-zone" i],[class*="ad-slot" i],.adsbygoogle' +
+  '{display:none !important;visibility:hidden !important}' +
+  '</style>';
+
 function summarize(text: string, max = 400): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   return clean.length > max ? clean.slice(0, max) + '…' : clean;
@@ -248,6 +257,566 @@ export async function fetchFullTextSingleHtml(
     timeoutMs: options.resourceTimeoutMs,
   });
   return { html: inlined.html, finalUrl, stats: inlined.stats };
+}
+
+// ---------------------------------------------------------------------------
+// Lightweight HTML tree: builds a static DOM-like tree from rendered HTML so
+// popups, cookie banners and ad containers can be removed as whole elements
+// (instead of fragile regexes) and translated text can be put back in place.
+// ---------------------------------------------------------------------------
+
+type HtmlNodeType = 'root' | 'element' | 'text' | 'comment' | 'raw';
+
+interface HtmlNode {
+  type: HtmlNodeType;
+  name?: string;
+  rawOpen?: string;
+  selfClosing?: boolean;
+  text?: string;
+  children: HtmlNode[];
+}
+
+const VOID_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title']);
+
+function findTagEnd(html: string, from: number): number {
+  let quote = '';
+  for (let i = from; i < html.length; i++) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function parseHtmlTree(html: string): HtmlNode {
+  const root: HtmlNode = { type: 'root', children: [] };
+  const stack: HtmlNode[] = [root];
+  const pushText = (text: string): void => {
+    if (!text) return;
+    const parent = stack[stack.length - 1];
+    const last = parent.children[parent.children.length - 1];
+    if (last && last.type === 'text') last.text = (last.text ?? '') + text;
+    else parent.children.push({ type: 'text', text, children: [] });
+  };
+
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      pushText(html.slice(i));
+      break;
+    }
+    if (lt > i) pushText(html.slice(i, lt));
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4);
+      if (end < 0) {
+        pushText(html.slice(lt));
+        break;
+      }
+      stack[stack.length - 1].children.push({ type: 'comment', text: html.slice(lt + 4, end), children: [] });
+      i = end + 3;
+      continue;
+    }
+    if (html.startsWith('<![CDATA[', lt)) {
+      const end = html.indexOf(']]>', lt + 9);
+      if (end < 0) {
+        pushText(html.slice(lt));
+        break;
+      }
+      pushText(html.slice(lt + 9, end));
+      i = end + 3;
+      continue;
+    }
+    if (html.startsWith('<!', lt) || html.startsWith('<?', lt)) {
+      const end = findTagEnd(html, lt + 2);
+      if (end < 0) {
+        pushText(html.slice(lt));
+        break;
+      }
+      stack[stack.length - 1].children.push({ type: 'raw', text: html.slice(lt, end + 1), children: [] });
+      i = end + 1;
+      continue;
+    }
+    if (html[lt + 1] === '/') {
+      const end = findTagEnd(html, lt + 2);
+      if (end < 0) {
+        pushText(html.slice(lt));
+        break;
+      }
+      const match = /^<\/\s*([a-zA-Z][^\s/>]*)/.exec(html.slice(lt, end + 1));
+      const name = (match?.[1] ?? '').toLowerCase();
+      if (name) {
+        for (let s = stack.length - 1; s >= 1; s--) {
+          if (stack[s].name === name) {
+            stack.length = s;
+            break;
+          }
+        }
+      }
+      i = end + 1;
+      continue;
+    }
+    const end = findTagEnd(html, lt + 1);
+    if (end < 0) {
+      pushText(html.slice(lt));
+      break;
+    }
+    const rawOpen = html.slice(lt, end + 1);
+    const match = /^<\s*([a-zA-Z][^\s/>]*)/.exec(rawOpen);
+    if (!match) {
+      pushText('<');
+      i = lt + 1;
+      continue;
+    }
+    const name = match[1].toLowerCase();
+    const selfClosing = /\/\s*>$/.test(rawOpen) || VOID_TAGS.has(name);
+    const node: HtmlNode = { type: 'element', name, rawOpen, selfClosing, children: [] };
+    stack[stack.length - 1].children.push(node);
+    i = end + 1;
+    if (selfClosing) continue;
+    if (RAW_TEXT_TAGS.has(name)) {
+      const rest = html.slice(i);
+      const closeMatch = new RegExp(`</${name}\\s*>`, 'i').exec(rest);
+      if (closeMatch) {
+        const content = rest.slice(0, closeMatch.index);
+        if (content) node.children.push({ type: 'raw', text: content, children: [] });
+        i += closeMatch.index + closeMatch[0].length;
+      } else {
+        if (rest) node.children.push({ type: 'raw', text: rest, children: [] });
+        i = html.length;
+      }
+    } else {
+      stack.push(node);
+    }
+  }
+  return root;
+}
+
+function serializeHtmlTree(node: HtmlNode): string {
+  if (node.type === 'root') return node.children.map(serializeHtmlTree).join('');
+  if (node.type === 'text') return node.text ?? '';
+  if (node.type === 'comment') return `<!--${node.text ?? ''}-->`;
+  if (node.type === 'raw') return node.text ?? '';
+  const open = node.rawOpen ?? `<${node.name}>`;
+  if (node.selfClosing || (node.name && VOID_TAGS.has(node.name))) return open;
+  return `${open}${node.children.map(serializeHtmlTree).join('')}</${node.name}>`;
+}
+
+function decodeHtmlEntities(input: string): string {
+  const named: Record<string, string> = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: ' ',
+    ndash: '–',
+    mdash: '—',
+    hellip: '…',
+    laquo: '«',
+    raquo: '»',
+    rsquo: '’',
+    lsquo: '‘',
+    ldquo: '“',
+    rdquo: '”',
+    copy: '©',
+    reg: '®',
+    trade: '™',
+  };
+  return input
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&([a-z][a-z0-9]+);/gi, (m, name: string) => named[name.toLowerCase()] ?? m);
+}
+
+function parseTagAttributes(rawOpen: string | undefined): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  if (!rawOpen) return attrs;
+  const inner = rawOpen.replace(/^<\s*[^\s/>]+/, '').replace(/\/?\s*>$/, '');
+  const re = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(inner)) !== null) {
+    attrs[match[1].toLowerCase()] = decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? '');
+  }
+  return attrs;
+}
+
+function nodePlainText(node: HtmlNode): string {
+  if (node.type === 'text' || node.type === 'raw') {
+    return node.type === 'raw' ? '' : decodeHtmlEntities(node.text ?? '');
+  }
+  if (node.type === 'comment') return '';
+  if (node.type === 'element' && (node.name === 'script' || node.name === 'style' || node.name === 'noscript')) {
+    return '';
+  }
+  return node.children.map(nodePlainText).join(' ');
+}
+
+function escapeHtmlText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function normalizeSpace(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+function hasCyrillicMajority(text: string): boolean {
+  const letters = text.match(/\p{L}/gu) ?? [];
+  if (letters.length === 0) return false;
+  const cyrillic = letters.filter((ch) => /[\u0400-\u04FF]/.test(ch)).length;
+  return cyrillic / letters.length >= 0.3;
+}
+
+function computeVisibleTextLengths(root: HtmlNode, cap = 6000): Map<HtmlNode, number> {
+  const lengths = new Map<HtmlNode, number>();
+  const visit = (node: HtmlNode): number => {
+    if (node.type === 'text') {
+      const len = (node.text ?? '').length;
+      lengths.set(node, len);
+      return len;
+    }
+    if (node.type === 'comment' || node.type === 'raw') {
+      lengths.set(node, 0);
+      return 0;
+    }
+    if (node.type === 'element' && (node.name === 'script' || node.name === 'style' || node.name === 'noscript')) {
+      lengths.set(node, 0);
+      return 0;
+    }
+    let total = 0;
+    for (const child of node.children) {
+      const childLen = visit(child);
+      if (total < cap) total = Math.min(cap, total + childLen);
+    }
+    lengths.set(node, total);
+    return total;
+  };
+  visit(root);
+  return lengths;
+}
+
+function findContentRoot(root: HtmlNode, lengths: Map<HtmlNode, number>): HtmlNode | null {
+  const preferred: HtmlNode[] = [];
+  const candidates: HtmlNode[] = [];
+  const visit = (node: HtmlNode): void => {
+    if (node.type !== 'element') {
+      for (const child of node.children) visit(child);
+      return;
+    }
+    const attrs = parseTagAttributes(node.rawOpen);
+    const itemprop = (attrs.itemprop ?? '').toLowerCase();
+    if (
+      node.name === 'article' ||
+      node.name === 'main' ||
+      attrs.role === 'main' ||
+      itemprop.includes('articlebody')
+    ) {
+      preferred.push(node);
+    }
+    if (['article', 'main', 'section', 'div', 'body'].includes(node.name ?? '')) candidates.push(node);
+    for (const child of node.children) visit(child);
+  };
+  visit(root);
+  let best: HtmlNode | null = null;
+  let bestScore = 0;
+  for (const node of preferred) {
+    const score = lengths.get(node) ?? 0;
+    if (score > bestScore) {
+      best = node;
+      bestScore = score;
+    }
+  }
+  if (best && bestScore >= 120) return best;
+  for (const node of candidates) {
+    const score = lengths.get(node) ?? 0;
+    if (score > bestScore) {
+      best = node;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+const COOKIE_ATTR_RE =
+  /(?:^|[^a-z0-9])(cookie|cookies|cookieconsent|cookiebanner|cookie-bar|cookie-notice|cookie-notification|cookie-law|cookie-law-info|cookielaw|cookie-policy-notice|consent|consent-banner|gdpr|gdpr-banner|ccpa|cmp|cmp-container|didomi|onetrust|onetrust-consent-sdk|cookiebot|cybotcookiebotdialog|usercentrics|quantcast|qc-cmp2-container|truste|osano|iubenda|klaro|borlabs|sp-message-container|cc-window|cc-banner|litecookie|moove_gdpr)(?:$|[^a-z0-9])/i;
+
+const POPUP_ATTR_RE =
+  /(?:^|[^a-z0-9])(popup|pop-up|popupelement|modal|modalbox|modal-backdrop|overlay|lightbox|interstitial|dialog|alertdialog|paywall|regwall|subscribe-popup|newsletter-popup|notification|push-notification|pushprompt|social-popup|age-gate)(?:$|[^a-z0-9])/i;
+
+const AD_ATTR_RE =
+  /(?:^|[^a-z0-9])(ad|ads|adv|advert|adverts|advertisement|advertising|adfox|adfox[_-]?[a-z0-9]+|adriver|adsbygoogle|adsense|adslot|ad[_-]?slot|adzone|ad[_-]?zone|admenu|ad[_-]?menu|adwrapper|ad[_-]?wrapper|adcontainer|ad[_-]?container|adspinner|sponsor|sponsored|sponsorship|sponsorblock|promo|promoblock|promo[_-]?(?:block|banner|box)|ad[_-]?banner|banner-ad|banner_ad|adbanner|dfp|gpt|gpt-ad|google-ad|googleads|content-ads|aio_banner|aio[_-]?native|sqdad|sqdon|typrstrip|typstrip|typbranding|div-gpt-ad[a-z0-9_-]*|google_ads[a-z0-9_-]*|aswift|zone-\d+)(?:$|[^a-z0-9])/i;
+
+const COOKIE_TEXT_RE = /(cookie|куки|файл(?:ов|ы)?\s+cookie)/i;
+const CONSENT_TEXT_RE =
+  /(использ(?:ует|уем|уются|ует\s+файлы)|мы используем|сайт использует|this (?:web)?site uses|we use|uses cookies|использует\s+(?:файлы|cookies)|применяет\s+cookie)/i;
+const CONSENT_ACTION_RE =
+  /(принять|принимаю|согласен|соглашаюсь|разрешить|accept|i agree|agree|allow all|got it|понятно|закрыть|close)/i;
+
+function hasDescendantAction(node: HtmlNode): boolean {
+  if (node.type === 'element') {
+    const attrs = parseTagAttributes(node.rawOpen);
+    const role = (attrs.role ?? '').toLowerCase();
+    if (node.name === 'button' || role === 'button') return true;
+    if (node.name === 'a' && CONSENT_ACTION_RE.test(nodePlainText(node))) return true;
+  }
+  return node.children.some(hasDescendantAction);
+}
+
+function looksLikeCookieBanner(node: HtmlNode, text: string, attrs: Record<string, string>): boolean {
+  const tag = node.name ?? '';
+  if (!['div', 'section', 'aside', 'dialog', 'form', 'header', 'footer'].includes(tag)) return false;
+  if (text.length === 0 || text.length > 2600) return false;
+  const role = (attrs.role ?? '').toLowerCase();
+  if (role === 'dialog' || role === 'alertdialog' || attrs['aria-modal'] === 'true') return true;
+  if (!COOKIE_TEXT_RE.test(text)) return false;
+  if (!CONSENT_ACTION_RE.test(text)) return false;
+  return CONSENT_TEXT_RE.test(text) || (/cookie|куки/i.test(text) && hasDescendantAction(node));
+}
+
+function looksLikeAdIframe(attrs: Record<string, string>, rawOpen: string): boolean {
+  const src = attrs.src ?? attrs['data-src'] ?? '';
+  const meta = [attrs.id, attrs.name, attrs.title, attrs.class].filter(Boolean).join(' ');
+  const adSrc =
+    /(doubleclick|googlesyndication|googleads|googletag|adfox|adriver|yandex\.(?:ru|com)\/ads|an\.yandex|ads\.yandex|taboola|outbrain|criteo|pubmatic|casalemedia|rubiconproject|onetag-sys|adnxs|adsystem|amazon-adsystem|recaptcha|swg\/ui|facebook\.com\/plugins|addtoany)/i;
+  if (adSrc.test(src) || adSrc.test(meta)) return true;
+  if (/adsbygoogle|google_ads|googlefc|tcfapi|uspapi|gpplocator|aswift|adg-/i.test(`${meta} ${src}`)) return true;
+  if (attrs.width === '0' || attrs.width === '1' || attrs.height === '0' || attrs.height === '1') return true;
+  if (/(?:display\s*:\s*none|visibility\s*:\s*hidden|width\s*:\s*[01]px|height\s*:\s*[01]px)/i.test(rawOpen)) return true;
+  return false;
+}
+
+/**
+ * Remove cookie/consent banners, popups and ad containers from rendered HTML.
+ * Element-level (balanced tag tree), keeps the main article and its assets.
+ */
+export function cleanArticleHtml(html: string): string {
+  const root = parseHtmlTree(html);
+  const lengths = computeVisibleTextLengths(root);
+  const contentRoot = findContentRoot(root, lengths);
+
+  const protectedNodes = new Set<HtmlNode>();
+  const visitProtect = (node: HtmlNode): void => {
+    if (node.type === 'element' && ['html', 'head', 'body'].includes(node.name ?? '')) protectedNodes.add(node);
+    for (const child of node.children) visitProtect(child);
+  };
+  visitProtect(root);
+  if (contentRoot) {
+    const parentMap = new Map<HtmlNode, HtmlNode>();
+    const buildParents = (node: HtmlNode): void => {
+      for (const child of node.children) {
+        parentMap.set(child, node);
+        buildParents(child);
+      }
+    };
+    buildParents(root);
+    let cur: HtmlNode | undefined = contentRoot;
+    while (cur && cur.type !== 'root') {
+      protectedNodes.add(cur);
+      cur = parentMap.get(cur);
+    }
+  }
+
+  const shouldRemove = (node: HtmlNode): boolean => {
+    if (node.type !== 'element') return false;
+    if (protectedNodes.has(node)) return false;
+    const tag = node.name ?? '';
+    const attrs = parseTagAttributes(node.rawOpen);
+    const cls = [attrs.class, attrs.id, attrs.role, attrs['aria-label']].filter(Boolean).join(' ');
+    const textLen = lengths.get(node) ?? 0;
+
+    if (tag === 'script' || tag === 'noscript' || tag === 'template') return true;
+    if (tag === 'iframe') return looksLikeAdIframe(attrs, node.rawOpen ?? '');
+
+    // Tracking/ad attributes common to ad slots.
+    for (const [name, value] of Object.entries(attrs)) {
+      if (/^data-ad(?:s|-|$)|^data-google-query-id$|^data-ad-slot$|^data-ad-client$/i.test(name)) return true;
+      if (name === 'data-ek' && /(sponsor|advert|banner|promo)/i.test(value)) return true;
+    }
+    if (tag === 'ins' && /adsbygoogle/i.test(attrs.class ?? '')) return true;
+
+    if (COOKIE_ATTR_RE.test(cls)) {
+      // Allow a wrapper whose class contains a cookie-ish word only if it clearly holds the article.
+      if (textLen < 4000 || !protectedNodes.has(node)) return true;
+    }
+    const role = (attrs.role ?? '').toLowerCase();
+    if (role === 'dialog' || role === 'alertdialog' || attrs['aria-modal'] === 'true') {
+      if (textLen < 5000) return true;
+    }
+    if (AD_ATTR_RE.test(cls)) {
+      if (textLen < 6000) return true;
+    }
+    if (POPUP_ATTR_RE.test(cls)) {
+      if (textLen < 2200) return true;
+    }
+    if (!['article', 'main', 'body', 'html'].includes(tag)) {
+      const text = normalizeSpace(nodePlainText(node));
+      if (looksLikeCookieBanner(node, text, attrs)) return true;
+    }
+    return false;
+  };
+
+  const prune = (node: HtmlNode): void => {
+    const kept: HtmlNode[] = [];
+    for (const child of node.children) {
+      if (child.type === 'element' && shouldRemove(child)) continue;
+      prune(child);
+      kept.push(child);
+    }
+    node.children = kept;
+  };
+  prune(root);
+  return serializeHtmlTree(root);
+}
+
+// ---------------------------------------------------------------------------
+// Full-article translation (replace text blocks in the cleaned HTML tree)
+// ---------------------------------------------------------------------------
+
+const TRANSLATABLE_BLOCK_TAGS = new Set([
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'li',
+  'blockquote',
+  'figcaption',
+  'td',
+  'th',
+  'dd',
+  'dt',
+  'summary',
+]);
+
+const SKIP_TEXT_TAGS = new Set(['nav', 'aside', 'button', 'select', 'textarea', 'label', 'pre', 'code', 'svg', 'canvas']);
+const MEDIA_TAGS = new Set(['img', 'picture', 'video', 'audio']);
+
+function collectMediaNodes(node: HtmlNode, out: string[]): void {
+  for (const child of node.children) {
+    if (child.type === 'element' && MEDIA_TAGS.has(child.name ?? '')) {
+      out.push(serializeHtmlTree(child));
+      continue;
+    }
+    collectMediaNodes(child, out);
+  }
+}
+
+function collectTranslatableNodes(contentRoot: HtmlNode): Array<{ node: HtmlNode; text: string }> {
+  const collected: Array<{ node: HtmlNode; text: string }> = [];
+  const walk = (node: HtmlNode): boolean => {
+    if (node.type !== 'element') return false;
+    if (SKIP_TEXT_TAGS.has(node.name ?? '')) return false;
+    let childCollected = false;
+    for (const child of node.children) {
+      if (walk(child)) childCollected = true;
+    }
+    if (childCollected) return true;
+    const text = normalizeSpace(nodePlainText(node));
+    if (text.length < 12 || !/\p{L}/u.test(text)) return false;
+    if (hasCyrillicMajority(text)) return false;
+    const isBlockTag = TRANSLATABLE_BLOCK_TAGS.has(node.name ?? '');
+    const isLeafDiv =
+      ['div', 'section'].includes(node.name ?? '') &&
+      !node.children.some((c) => c.type === 'element' && TRANSLATABLE_BLOCK_TAGS.has(c.name ?? '')) &&
+      text.length >= 40;
+    if (isBlockTag || isLeafDiv) {
+      collected.push({ node, text });
+      return true;
+    }
+    return false;
+  };
+  walk(contentRoot);
+  return collected;
+}
+
+export interface TranslateHtmlOptions {
+  translate: (texts: string[]) => Promise<string[]>;
+  maxBatchChars?: number;
+  maxBatchBlocks?: number;
+}
+
+/**
+ * Translate the readable text blocks of a cleaned full-article HTML document
+ * into Russian, preserving the page markup, styles and embedded images.
+ */
+export async function translateArticleHtml(
+  html: string,
+  options: TranslateHtmlOptions,
+): Promise<{ html: string; translated: boolean; blocks: number }> {
+  const root = parseHtmlTree(html);
+  const lengths = computeVisibleTextLengths(root);
+  const contentRoot = findContentRoot(root, lengths) ?? root;
+  const collected = collectTranslatableNodes(contentRoot);
+  if (collected.length === 0) return { html, translated: false, blocks: 0 };
+
+  const maxBatchChars = options.maxBatchChars ?? 3500;
+  const maxBatchBlocks = options.maxBatchBlocks ?? 24;
+  const replacements: string[] = [];
+  let cursor = 0;
+  while (cursor < collected.length) {
+    let end = cursor;
+    let chars = 0;
+    while (end < collected.length && end - cursor < maxBatchBlocks) {
+      const len = collected[end].text.length;
+      if (end > cursor && chars + len > maxBatchChars) break;
+      chars += len;
+      end++;
+    }
+    const batch = collected.slice(cursor, end);
+    const translated = await options.translate(batch.map((item) => item.text));
+    if (!Array.isArray(translated) || translated.length !== batch.length) {
+      throw new FullTextError('Translation block count mismatch');
+    }
+    replacements.push(...translated);
+    cursor = end;
+  }
+
+  let changed = false;
+  collected.forEach((item, index) => {
+    const nextText = normalizeSpace(replacements[index] ?? '');
+    if (!nextText || nextText === item.text) return;
+    const media: string[] = [];
+    collectMediaNodes(item.node, media);
+    const children: HtmlNode[] = [{ type: 'text', text: escapeHtmlText(nextText), children: [] }];
+    for (const raw of media) children.push({ type: 'raw', text: raw, children: [] });
+    item.node.children = children;
+    changed = true;
+  });
+
+  if (!changed) return { html, translated: false, blocks: collected.length };
+  let out = serializeHtmlTree(root);
+  out = out.replace(/<html\b[^>]*>/i, (tag) => setAttr(tag, 'lang', 'ru'));
+  return { html: out, translated: true, blocks: collected.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -494,7 +1063,7 @@ export async function inlineHtml(
     options.maxTotalBytes ?? 96 * 1024 * 1024,
   );
   const stats: InlineStats = { images: 0, inlineImages: 0, stylesheets: 0, inlineStylesheets: 0, bytes: 0 };
-  let out = html;
+  let out = cleanArticleHtml(html);
 
   // Static, script-free single file.
   out = out.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '');
@@ -582,7 +1151,7 @@ export async function inlineHtml(
     return setAttr(tag, 'poster', data);
   });
 
-  const headInject = `<meta charset="utf-8"><base href="${escapeAttr(baseUrl)}">${CSP_META}`;
+  const headInject = `<meta charset="utf-8"><base href="${escapeAttr(baseUrl)}">${CSP_META}${CLEAN_STYLE}`;
   if (/<head\b[^>]*>/i.test(out)) {
     out = out.replace(/<head\b[^>]*>/i, (match) => match + headInject);
   } else if (/<html\b[^>]*>/i.test(out)) {

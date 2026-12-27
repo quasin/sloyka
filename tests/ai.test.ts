@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   analyzeArticleWithAi,
   buildAnalyzePrompt,
+  buildTranslateBlocksPrompt,
   buildTranslatePrompt,
   fetchDeepSeekBalance,
   generateDigestWithAi,
@@ -14,6 +15,7 @@ import {
   rankArticlesWithAi,
   testDeepSeekConnection,
   translateArticleWithAi,
+  translateTextBlocksWithAi,
 } from '../src/main/ai';
 import { balanceEndpoint, chatEndpoint, deepseekChat, parseJsonLoose } from '../src/main/deepseek';
 import { articleIdFor } from '../src/main/store';
@@ -364,6 +366,27 @@ test('translateArticleWithAi falls back content to title and rejects empty title
   await assert.rejects(
     translateArticleWithAi(article, { ...settings, language: 'ru' as const }, { fetchImpl: empty.impl }),
     /AI не вернул перевод заголовка/,
+  );
+});
+
+test('translateTextBlocksWithAi translates full-article blocks and preserves order', async () => {
+  const { impl, calls } = captureFetch(() =>
+    completion(JSON.stringify({ translations: [{ i: 1, text: 'Второй абзац' }, { i: 0, text: 'Первый абзац' }] })),
+  );
+  const prompt = buildTranslateBlocksPrompt(['First paragraph', 'Second paragraph']);
+  assert.match(prompt, /BLOCKS \(JSON\)/);
+  assert.match(prompt, /"i":0/);
+  const res = await translateTextBlocksWithAi(['First paragraph', 'Second paragraph', 'Third stays'], { ...settings, language: 'ru' }, { fetchImpl: impl });
+  assert.deepEqual(res, ['Первый абзац', 'Второй абзац', 'Third stays']);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.response_format !== undefined, true);
+});
+
+test('translateTextBlocksWithAi rejects an empty model translation', async () => {
+  const { impl } = captureFetch(() => completion(JSON.stringify({ translations: [] })));
+  await assert.rejects(
+    translateTextBlocksWithAi(['Block'], { ...settings, language: 'ru' }, { fetchImpl: impl }),
+    /не вернул переведённый текст/,
   );
 });
 

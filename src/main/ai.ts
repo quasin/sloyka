@@ -507,6 +507,59 @@ export async function translateArticleWithAi(
   return { title: title.slice(0, 400), content };
 }
 
+const TRANSLATE_BLOCKS_SYSTEM =
+  'You are Sloyka, a precise news translator. You translate news article text blocks into Russian without adding commentary. ' +
+  'Reply with a single valid JSON object and nothing else.';
+
+export function buildTranslateBlocksPrompt(blocks: string[]): string {
+  return [
+    'Translate every text block of this news article into Russian (русский язык).',
+    'Keep all facts, names, numbers and quotes accurate. Do not add commentary, summaries or opinions.',
+    'If a block is already Russian, return it unchanged.',
+    'Return ONLY JSON: {"translations": [{"i": 0, "text": "<translated block>"}, ...]} with exactly one entry per input index.',
+    '',
+    'BLOCKS (JSON):',
+    JSON.stringify(blocks.map((text, i) => ({ i, text: truncate(text, 4000) }))),
+  ].join('\n');
+}
+
+/** Translate an array of full-article text blocks into Russian, preserving order. */
+export async function translateTextBlocksWithAi(
+  blocks: string[],
+  settings: Settings,
+  deps: AiDeps = {},
+): Promise<string[]> {
+  if (blocks.length === 0) return [];
+  const lang = aiLang(settings);
+  const totalChars = blocks.reduce((sum, b) => sum + b.length, 0);
+  const req: ChatRequest = {
+    apiKey: settings.deepseekApiKey,
+    baseUrl: settings.baseUrl,
+    model: settings.model,
+    system: TRANSLATE_BLOCKS_SYSTEM,
+    user: buildTranslateBlocksPrompt(blocks),
+    temperature: 0.1,
+    maxTokens: Math.min(4096, Math.max(1024, Math.ceil(totalChars * 0.9))),
+    json: true,
+    fetchImpl: deps.fetchImpl,
+    lang,
+  };
+  const text = await deepseekChat(req);
+  const parsed = parseJsonLoose<{ translations?: unknown }>(text, lang);
+  const items = Array.isArray(parsed.translations) ? parsed.translations : [];
+  const map = new Map<number, string>();
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const index = Number(obj.i);
+    if (!Number.isInteger(index) || index < 0 || index >= blocks.length) continue;
+    const translated = typeof obj.text === 'string' ? obj.text.replace(/\s+/g, ' ').trim() : '';
+    if (translated) map.set(index, translated);
+  }
+  if (map.size === 0) throw new Error(t(lang, 'err.translateBlocksEmpty'));
+  return blocks.map((original, index) => map.get(index) ?? original);
+}
+
 export async function testDeepSeekConnection(
   settings: Settings,
   deps: AiDeps = {},

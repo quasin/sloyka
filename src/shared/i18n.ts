@@ -206,6 +206,14 @@ const MESSAGES = {
     ru: 'Добавьте MCP-ключ 2Captcha в настройках, чтобы загружать полные новости как одностраничный HTML с картинками и CSS.',
   },
   'fulltext.openSettings': { en: 'Open settings', ru: 'Открыть настройки' },
+  'fulltext.openInWindow': { en: 'Full article', ru: 'Полная новость' },
+  'fulltext.readInWindow': { en: 'Read in main window', ru: 'Читать в главном окне' },
+  'fulltext.back': { en: 'Back', ru: 'Назад' },
+  'fulltext.translateFailed': {
+    en: 'Could not translate the full article: {error}',
+    ru: 'Не удалось перевести полную новость: {error}',
+  },
+  'fulltext.translateRetry': { en: 'Translate again', ru: 'Перевести заново' },
 
   'digest.heroTitle': { en: 'Your personal briefing', ru: 'Ваш персональный дайджест' },
   'digest.heroDescAi': {
@@ -450,6 +458,7 @@ const MESSAGES = {
   'conn.unexpected': { en: 'Unexpected reply from {model}: {text}', ru: 'Неожиданный ответ от {model}: {text}' },
   'conn.noKey': { en: 'No API key configured', ru: 'API-ключ не задан' },
   'err.translateEmpty': { en: 'AI returned no translated title', ru: 'AI не вернул перевод заголовка' },
+  'err.translateBlocksEmpty': { en: 'AI returned no translated text', ru: 'AI не вернул переведённый текст' },
 } as const;
 
 export type MessageKey = keyof typeof MESSAGES;

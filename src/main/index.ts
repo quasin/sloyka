@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, protocol, shell, Tray } from 'electron';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   analyzeArticleWithAi,
@@ -12,10 +12,11 @@ import {
   rankArticlesWithAi,
   testDeepSeekConnection,
   translateArticleWithAi,
+  translateTextBlocksWithAi,
 } from './ai';
 import { DeepSeekError } from './deepseek';
 import { fetchFeed, parseOpml } from './feeds';
-import { fetchFullTextSingleHtml } from './fulltext';
+import { cleanArticleHtml, fetchFullTextSingleHtml, translateArticleHtml } from './fulltext';
 import { articleIdFor, serializeState, Store } from './store';
 import { checkForUpdates, getUpdateStatus, initUpdater, installUpdate, stopUpdater, updatesSupported } from './updater';
 import { resolveUiLanguage, t, type UiLang } from '../shared/i18n';
@@ -45,6 +46,7 @@ let tray: Tray | null = null;
 
 const summarizeInFlight = new Map<string, Promise<Article>>();
 const fullTextInFlight = new Map<string, Promise<Article>>();
+const fullTextTranslationInFlight = new Map<string, Promise<void>>();
 const translationInFlight = new Map<string, Promise<void>>();
 const aiPending = new Set<string>();
 let aiBatchTotal = 0;
@@ -147,8 +149,22 @@ function fullTextFilePath(id: string): string {
   return join(fullTextDirPath(), `${id}.html`);
 }
 
+function fullTextRuFilePath(id: string): string {
+  if (!isSafeArticleFileId(id)) throw new Error('Invalid article id');
+  return join(fullTextDirPath(), `${id}.ru.html`);
+}
+
 async function saveFullTextHtml(id: string, html: string): Promise<number> {
   const file = fullTextFilePath(id);
+  await mkdir(fullTextDirPath(), { recursive: true });
+  const tmp = `${file}.tmp`;
+  await writeFile(tmp, html, 'utf8');
+  await rename(tmp, file);
+  return Date.now();
+}
+
+async function saveFullTextRuHtml(id: string, html: string): Promise<number> {
+  const file = fullTextRuFilePath(id);
   await mkdir(fullTextDirPath(), { recursive: true });
   const tmp = `${file}.tmp`;
   await writeFile(tmp, html, 'utf8');
@@ -164,7 +180,9 @@ function registerFullTextProtocol(): void {
       const url = new URL(request.url);
       const id = url.hostname === 'article' ? url.pathname.replace(/^\/+/, '') : '';
       if (!isSafeArticleFileId(id)) return new Response('Not found', { status: 404 });
-      const file = join(fullTextDirPath(), `${id}.html`);
+      const wantRu = url.searchParams.get('lang') === 'ru';
+      const ruFile = join(fullTextDirPath(), `${id}.ru.html`);
+      const file = wantRu && existsSync(ruFile) ? ruFile : join(fullTextDirPath(), `${id}.html`);
       if (!existsSync(file)) return new Response('Not found', { status: 404 });
       const html = await readFile(file, 'utf8');
       return new Response(html, {
@@ -431,22 +449,127 @@ function scheduleSummarize(id: string, force: boolean): Promise<Article> {
   return task;
 }
 
+/** Patches the article to pending, starts translating the saved HTML tree into Russian in the background. */
+function startFullTextTranslation(id: string, force = false): Article {
+  const article = requireArticle(id);
+  const settings = effectiveSettings();
+  const origFile = fullTextFilePath(id);
+  const ruFile = fullTextRuFilePath(id);
+  if (!existsSync(origFile)) return article;
+  if (!settings.deepseekApiKey) return article;
+
+  if (!force) {
+    if (existsSync(ruFile)) {
+      if (article.fullTextRuStatus === 'done' && article.fullTextRuTranslated) return article;
+      const updated =
+        store.patchArticle(id, {
+          fullTextRuStatus: 'done',
+          fullTextRuError: undefined,
+          fullTextRuSavedAt: article.fullTextRuSavedAt ?? Date.now(),
+          fullTextRuTranslated: true,
+        }) ?? article;
+      store.scheduleSave();
+      emitArticle(updated);
+      return updated;
+    }
+    if (article.fullTextRuStatus === 'done' && article.fullTextRuTranslated === false) return article;
+  }
+  if (fullTextTranslationInFlight.has(id)) return store.getArticle(id) ?? article;
+
+  const pending =
+    store.patchArticle(id, { fullTextRuStatus: 'pending', fullTextRuError: undefined }) ?? article;
+  store.scheduleSave();
+  emitArticle(pending);
+
+  const task = (async () => {
+    try {
+      const html = await readFile(origFile, 'utf8');
+      const result = await translateArticleHtml(html, {
+        translate: (blocks) =>
+          translateTextBlocksWithAi(blocks, settings, {
+            fetchImpl: ((input: string | URL | Request, init?: RequestInit) =>
+              net.fetch(input instanceof URL ? input.toString() : input, init)) as typeof fetch,
+          }),
+      });
+      let savedAt: number;
+      if (result.translated) {
+        savedAt = await saveFullTextRuHtml(id, result.html);
+      } else {
+        savedAt = Date.now();
+        // Already Russian (or nothing translatable): keep serving the original file.
+        try {
+          await unlink(ruFile);
+        } catch {
+          /* no stale translation file to remove */
+        }
+      }
+      const updated =
+        store.patchArticle(id, {
+          fullTextRuStatus: 'done',
+          fullTextRuError: undefined,
+          fullTextRuSavedAt: savedAt,
+          fullTextRuTranslated: result.translated,
+        }) ?? pending;
+      store.scheduleSave();
+      emitArticle(updated);
+    } catch (err) {
+      const message = (err as Error).message || 'Full article translation failed';
+      const failed =
+        store.patchArticle(id, { fullTextRuStatus: 'error', fullTextRuError: message }) ?? pending;
+      store.scheduleSave();
+      emitArticle(failed);
+    }
+  })();
+  fullTextTranslationInFlight.set(id, task);
+  void task.finally(() => fullTextTranslationInFlight.delete(id));
+  return pending;
+}
+
 function fetchFullArticle(id: string, force = false): Promise<Article> {
   const article = requireArticle(id);
   const file = fullTextFilePath(id);
   if (!force && existsSync(file)) {
-    if (article.fullTextStatus !== 'done') {
-      const updated =
-        store.patchArticle(id, {
-          fullTextStatus: 'done',
-          fullTextError: undefined,
-          fullTextSavedAt: article.fullTextSavedAt ?? Date.now(),
-        }) ?? article;
-      store.scheduleSave();
-      emitArticle(updated);
-      return Promise.resolve(updated);
-    }
-    return Promise.resolve(article);
+    return (async () => {
+      let updated = article;
+      let savedAt = article.fullTextSavedAt;
+      // Files saved by older versions lack the cleaning pass (and its marker): clean them in place once.
+      try {
+        const existingHtml = await readFile(file, 'utf8');
+        if (!existingHtml.includes('id="sloyka-clean"')) {
+          const cleaned = cleanArticleHtml(existingHtml);
+          const marker = '<style id="sloyka-clean"></style>';
+          const marked = /<\/head>/i.test(cleaned)
+            ? cleaned.replace(/<\/head>/i, `${marker}</head>`)
+            : marker + cleaned;
+          if (marked !== existingHtml) {
+            savedAt = await saveFullTextHtml(id, marked);
+          }
+        }
+      } catch (err) {
+        console.error('[fulltext] failed to migrate saved article:', (err as Error).message);
+      }
+      if (article.fullTextStatus !== 'done' || updated.fullTextSavedAt !== savedAt) {
+        updated =
+          store.patchArticle(id, {
+            fullTextStatus: 'done',
+            fullTextError: undefined,
+            fullTextSavedAt: savedAt ?? article.fullTextSavedAt ?? Date.now(),
+          }) ?? article;
+        store.scheduleSave();
+        emitArticle(updated);
+      }
+      const settings = effectiveSettings();
+      if (
+        uiLang() === 'ru' &&
+        settings.deepseekApiKey &&
+        updated.fullTextRuStatus !== 'done' &&
+        updated.fullTextRuStatus !== 'pending' &&
+        updated.fullTextRuStatus !== 'error'
+      ) {
+        updated = startFullTextTranslation(id, false);
+      }
+      return updated;
+    })();
   }
   const existing = fullTextInFlight.get(id);
   if (existing) return existing;
@@ -475,6 +598,9 @@ function fetchFullArticle(id: string, force = false): Promise<Article> {
         }) ?? article;
       store.scheduleSave();
       emitArticle(updated);
+      if (uiLang() === 'ru' && effectiveSettings().deepseekApiKey) {
+        return startFullTextTranslation(id, true);
+      }
       return updated;
     } catch (err) {
       const message = (err as Error).message || 'Full article fetch failed';
@@ -537,6 +663,24 @@ function refreshRussianSummaries(limit = 12): void {
     .filter((a) => a.aiStatus === 'done' && a.summaryLang !== 'ru')
     .slice(0, limit);
   for (const art of candidates) scheduleSummarize(art.id, true);
+}
+
+/** Queue Russian translations for the newest full articles that do not have one yet. */
+function translateRecentFullTexts(limit = 6): void {
+  const settings = effectiveSettings();
+  if (uiLang() !== 'ru' || !settings.deepseekApiKey) return;
+  const candidates = [...store.state.articles]
+    .filter(
+      (a) =>
+        a.fullTextStatus === 'done' &&
+        a.fullTextRuStatus !== 'done' &&
+        a.fullTextRuStatus !== 'pending' &&
+        a.fullTextRuStatus !== 'error' &&
+        existsSync(fullTextFilePath(a.id)),
+    )
+    .sort((a, b) => (b.fullTextSavedAt ?? 0) - (a.fullTextSavedAt ?? 0))
+    .slice(0, limit);
+  for (const art of candidates) startFullTextTranslation(art.id, false);
 }
 
 /** Queue Russian translations for the newest articles that do not have one yet. */
@@ -662,6 +806,7 @@ function registerIpc(): void {
     if (uiLang() === 'ru' && settings.deepseekApiKey) {
       translateRecentMissing(15);
       refreshRussianSummaries(12);
+      translateRecentFullTexts(6);
     }
     // Apply saved key / interests / auto-summarize to stories that are still unranked or unsummarized.
     void postRefreshAi();
@@ -760,6 +905,11 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.summarizeArticle, (_e, id: string, force?: boolean) => summarizeArticle(id, Boolean(force)));
   ipcMain.handle(IPC.fetchFullArticle, (_e, id: string, force?: boolean) => fetchFullArticle(id, Boolean(force)));
+  ipcMain.handle(IPC.translateFullArticle, (_e, id: string, force?: boolean) => {
+    const article = startFullTextTranslation(id, Boolean(force));
+    store.flush();
+    return article;
+  });
 
   ipcMain.handle(IPC.rankArticles, async () => {
     const ids = [...store.state.articles]

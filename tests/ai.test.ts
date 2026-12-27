@@ -22,6 +22,7 @@ import type { DeepSeekConfig } from '../src/main/deepseek';
 
 const settings: Settings = {
   deepseekApiKey: 'sk-test-key',
+  mcpApiKey: '',
   model: 'deepseek-chat',
   baseUrl: 'https://api.deepseek.com',
   interests: 'Artificial intelligence, TypeScript, startups',

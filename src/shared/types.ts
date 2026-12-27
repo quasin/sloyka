@@ -44,10 +44,18 @@ export interface Article {
   aiModel?: string;
   /** Language rule used for the AI summary ('ru' = Russian output, 'auto' = match article). */
   summaryLang?: string;
+  /** Status of the saved single-file full article HTML (fetched via 2Captcha MCP). */
+  fullTextStatus?: FullTextStatus;
+  fullTextError?: string;
+  fullTextSavedAt?: number;
 }
+
+export type FullTextStatus = 'pending' | 'done' | 'error';
 
 export interface Settings {
   deepseekApiKey: string;
+  /** 2Captcha MCP API key used to render full articles into single-file HTML. */
+  mcpApiKey: string;
   model: string;
   baseUrl: string;
   interests: string;
@@ -86,7 +94,7 @@ export interface State {
 }
 
 export interface SerializedState {
-  settings: Settings & { hasApiKey: boolean };
+  settings: Settings & { hasApiKey: boolean; hasMcpKey: boolean };
   sources: Source[];
   articles: Article[];
   digests: Digest[];
@@ -141,6 +149,7 @@ export const IPC = {
   fetchFeeds: 'feeds:fetch',
   refreshSource: 'feeds:refresh-source',
   summarizeArticle: 'ai:summarize',
+  fetchFullArticle: 'fulltext:fetch',
   rankArticles: 'ai:rank',
   generateDigest: 'ai:digest',
   deleteDigest: 'digest:delete',
@@ -193,6 +202,7 @@ export interface SloykaApi {
   fetchFeeds(): Promise<FetchResult>;
   refreshSource(id: string): Promise<FetchResult>;
   summarizeArticle(id: string, force?: boolean): Promise<Article>;
+  fetchFullArticle(id: string, force?: boolean): Promise<Article>;
   rankArticles(): Promise<{ updated: number }>;
   generateDigest(): Promise<Digest>;
   deleteDigest(id: string): Promise<void>;

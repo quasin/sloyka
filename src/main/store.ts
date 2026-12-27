@@ -15,6 +15,7 @@ import type {
 
 export const DEFAULT_SETTINGS: Settings = {
   deepseekApiKey: '',
+  mcpApiKey: '',
   model: 'deepseek-chat',
   baseUrl: 'https://api.deepseek.com',
   interests:
@@ -96,6 +97,7 @@ export function clampNumber(value: unknown, min: number, max: number, fallback: 
 export function sanitizeSettings(base: Settings, patch: Partial<Settings>): Settings {
   const next: Settings = { ...base };
   if (typeof patch.deepseekApiKey === 'string') next.deepseekApiKey = patch.deepseekApiKey.trim();
+  if (typeof patch.mcpApiKey === 'string') next.mcpApiKey = patch.mcpApiKey.trim();
   if (typeof patch.model === 'string' && patch.model.trim()) next.model = patch.model.trim();
   if (typeof patch.baseUrl === 'string' && patch.baseUrl.trim()) {
     try {
@@ -121,7 +123,13 @@ export function sanitizeSettings(base: Settings, patch: Partial<Settings>): Sett
 
 export function serializeState(state: State): SerializedState {
   return {
-    settings: { ...state.settings, deepseekApiKey: '', hasApiKey: state.settings.deepseekApiKey.length > 0 },
+    settings: {
+      ...state.settings,
+      deepseekApiKey: '',
+      hasApiKey: state.settings.deepseekApiKey.length > 0,
+      mcpApiKey: '',
+      hasMcpKey: state.settings.mcpApiKey.length > 0,
+    },
     sources: state.sources,
     articles: state.articles,
     digests: state.digests,

@@ -36,6 +36,7 @@ type SortMode = 'for-you' | 'newest';
 
 interface SettingsDraft {
   apiKey: string;
+  mcpKey: string;
   model: string;
   baseUrl: string;
   interests: string;
@@ -78,8 +79,9 @@ const icons = {
 // State
 // ---------------------------------------------------------------------------
 
-const EMPTY_SETTINGS: Settings & { hasApiKey: boolean } = {
+const EMPTY_SETTINGS: Settings & { hasApiKey: boolean; hasMcpKey: boolean } = {
   deepseekApiKey: '',
+  mcpApiKey: '',
   model: 'deepseek-chat',
   baseUrl: 'https://api.deepseek.com',
   interests: '',
@@ -88,6 +90,7 @@ const EMPTY_SETTINGS: Settings & { hasApiKey: boolean } = {
   refreshMinutes: 30,
   autoSummarize: true,
   hasApiKey: false,
+  hasMcpKey: false,
 };
 
 let state: SerializedState = {
@@ -106,6 +109,7 @@ let search = '';
 let unreadOnly = false;
 let sourceFilter: string | null = null;
 const sourceRefreshing = new Set<string>();
+const fullTextInFlight = new Set<string>();
 let refreshing = false;
 let refreshProgress: { done: number; total: number; sourceName: string } | null = null;
 let aiProgress: { pending: number; done: number; total: number } | null = null;
@@ -438,18 +442,16 @@ async function refreshBalance(): Promise<void> {
   renderSidebarFooter();
 }
 
-function formatBytes(bytes: number, lang: UiLang): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
-  const ru = lang === 'ru';
-  if (bytes < 1024) return `${Math.round(bytes)} ${ru ? 'Б' : 'B'}`;
-  const units = ru ? ['КБ', 'МБ', 'ГБ', 'ТБ'] : ['KB', 'MB', 'GB', 'TB'];
-  let value = bytes / 1024;
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 MiB';
+  const units = ['MiB', 'GiB', 'TiB'];
+  let value = bytes / 1024 / 1024;
   let unit = 0;
   while (value >= 1024 && unit < units.length - 1) {
     value /= 1024;
     unit++;
   }
-  const text = value >= 100 ? String(Math.round(value)) : value.toFixed(1).replace(/\.0$/, '');
+  const text = value >= 100 ? String(Math.round(value)) : value >= 10 ? value.toFixed(1).replace(/\.0$/, '') : value.toFixed(2).replace(/0$/, '').replace(/\.0$/, '');
   return `${text} ${units[unit]}`;
 }
 
@@ -565,7 +567,7 @@ function renderSidebarFooter(): void {
   const rankTitle = s.hasApiKey ? t(lang, 'mode.aiRankTitleWithKey') : t(lang, 'mode.aiRankTitleNoKey');
   const modeTitle = s.hasApiKey ? s.model : rankTitle;
   const updateRow = updateFooterHtml(lang);
-  const storageSize = storageInfo ? formatBytes(storageInfo.bytes, lang) : '…';
+  const storageSize = storageInfo ? formatBytes(storageInfo.bytes) : '…';
   const storageText = `${appInfo?.version ? `Sloyka ${appInfo.version} · ` : ''}${t(lang, 'footer.storage', { size: storageSize })}`;
   const storageTitle = t(lang, 'footer.storageTitle', {
     dir: appInfo?.dataDir ?? '',
@@ -967,6 +969,62 @@ function detailAiPanel(a: Article): string {
     </div>`;
 }
 
+function detailFullTextPanel(a: Article): string {
+  const lang = currentLang();
+  const status = a.fullTextStatus;
+  const busy = fullTextInFlight.has(a.id);
+  const frameUrl = `sloyka-fulltext://article/${encodeURIComponent(a.id)}?v=${a.fullTextSavedAt ?? 0}`;
+  let body: string;
+  if (status === 'done') {
+    const saved = a.fullTextSavedAt ? formatDateTime(a.fullTextSavedAt) : '—';
+    body = `
+      <div class="fulltext-toolbar">
+        <span class="about-line">${esc(t(lang, 'fulltext.savedNote', { time: saved }))}</span>
+        <button class="btn btn-sm btn-ghost" data-action="refresh-fulltext" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icons.refresh} ${esc(t(lang, 'fulltext.refresh'))}</button>
+      </div>
+      <iframe class="fulltext-frame" sandbox="" loading="eager" referrerpolicy="no-referrer" src="${esc(frameUrl)}" title="${esc(t(lang, 'fulltext.title'))}"></iframe>`;
+  } else if (status === 'error' && !busy) {
+    body = `<div class="alert">${esc(t(lang, 'fulltext.failed', { error: a.fullTextError ?? '' }))}</div><button class="btn btn-sm" data-action="refresh-fulltext" data-id="${esc(a.id)}">${esc(t(lang, 'fulltext.retry'))}</button>`;
+  } else if (status === 'pending' || busy) {
+    body = `<div class="fulltext-loading"><div class="skeleton"><span></span><span></span><span></span></div><p class="about-line">${esc(t(lang, 'fulltext.loading'))}</p></div>`;
+  } else if (!state.settings.hasMcpKey) {
+    body = `<p class="about-line">${esc(t(lang, 'fulltext.noKeyHint'))}</p><button class="btn btn-sm" data-action="settings">${esc(t(lang, 'fulltext.openSettings'))}</button>`;
+  } else {
+    body = `<p class="about-line">${esc(t(lang, 'fulltext.loading'))}</p>`;
+  }
+  return `
+    <div class="panel fulltext-panel">
+      <div class="panel-head">
+        <div class="panel-title">${icons.layers} ${esc(t(lang, 'fulltext.title'))}</div>
+      </div>
+      ${body}
+    </div>`;
+}
+
+async function requestFullText(id: string, force = false): Promise<void> {
+  if (fullTextInFlight.has(id)) return;
+  fullTextInFlight.add(id);
+  if (selectedId === id) renderDetail();
+  try {
+    const updated = await api.fetchFullArticle(id, force);
+    applyLocalArticle(updated);
+  } catch (err) {
+    const failed = state.articles.find((a) => a.id === id);
+    if (failed?.fullTextStatus === 'error') applyLocalArticle(failed);
+    else showToast('error', cleanError(err));
+  } finally {
+    fullTextInFlight.delete(id);
+    if (selectedId === id) renderDetail();
+  }
+}
+
+function maybeLoadFullText(a: Article): void {
+  if (a.fullTextStatus === 'done' || a.fullTextStatus === 'pending' || a.fullTextStatus === 'error') return;
+  if (!state.settings.hasMcpKey) return;
+  if (fullTextInFlight.has(a.id)) return;
+  void requestFullText(a.id, false);
+}
+
 function renderDetail(): void {
   const a = selectedId ? state.articles.find((x) => x.id === selectedId) : undefined;
   if (!a) {
@@ -1027,6 +1085,7 @@ function renderDetail(): void {
       ${image ? `<img class="detail-hero-img" src="${esc(image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : ''}
       ${transError}
       ${detailAiPanel(a)}
+      ${detailFullTextPanel(a)}
       <div class="panel">
         <div class="panel-head">
           <div class="panel-label" style="margin-bottom:0">${esc(t(lang, 'detail.articleText'))}</div>
@@ -1183,6 +1242,7 @@ function openSettings(): void {
   const s = state.settings;
   settingsDraft = {
     apiKey: '',
+    mcpKey: '',
     model: s.model,
     baseUrl: s.baseUrl,
     interests: s.interests,
@@ -1208,6 +1268,10 @@ function settingsHtml(): string {
     : appInfo?.hasEnvKey
       ? t(lang, 'settings.hintEnvKey')
       : t(lang, 'settings.hintNoKey');
+  const mcpKeyPlaceholder = s.hasMcpKey
+    ? t(lang, 'settings.mcpKeyPlaceholderSaved')
+    : t(lang, 'settings.mcpKeyPlaceholderNew');
+  const mcpKeyHint = s.hasMcpKey ? t(lang, 'settings.mcpKeyHintSaved') : t(lang, 'settings.mcpKeyHint');
   const about = t(lang, 'settings.dataDir', { dir: appInfo?.dataDir ?? '' });
   return `
   <div class="modal-backdrop" data-action="dismiss-modal">
@@ -1263,6 +1327,16 @@ function settingsHtml(): string {
             </div>
           </div>
         </details>
+
+        <div class="settings-section-title" style="margin-top:18px">${esc(t(lang, 'settings.sectionMcp'))}</div>
+        <div class="field">
+          <label for="set-mcp-key">${esc(t(lang, 'settings.mcpKey'))}</label>
+          <div class="key-row">
+            <input id="set-mcp-key" data-draft="mcpKey" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(mcpKeyPlaceholder)}" />
+            ${s.hasMcpKey ? `<button class="btn btn-sm btn-danger" type="button" data-action="clear-mcp-key">${esc(t(lang, 'settings.clear'))}</button>` : ''}
+          </div>
+          <span class="hint">${esc(mcpKeyHint)}</span>
+        </div>
 
         <div class="settings-section-title">${esc(t(lang, 'settings.sectionRefresh'))}</div>
         <div class="field">
@@ -1551,6 +1625,7 @@ async function selectArticle(id: string): Promise<void> {
   selectedId = id;
   renderList();
   renderDetail();
+  maybeLoadFullText(article);
   if (!article.read) {
     try {
       const updated = await api.updateArticle(id, { read: true });
@@ -1657,11 +1732,14 @@ async function saveSettings(): Promise<void> {
     autoSummarize: d.autoSummarize,
   };
   if (d.apiKey.trim()) patch.deepseekApiKey = d.apiKey.trim();
+  if (d.mcpKey.trim()) patch.mcpApiKey = d.mcpKey.trim();
   try {
     state = await api.updateSettings(patch);
     closeModal();
     renderAll();
     void refreshBalance();
+    const selected = selectedId ? state.articles.find((a) => a.id === selectedId) : undefined;
+    if (selected) maybeLoadFullText(selected);
     showToast('success', tr('toast.settingsSaved'));
   } catch (err) {
     showToast('error', cleanError(err));
@@ -1699,6 +1777,18 @@ async function clearApiKey(): Promise<void> {
       resultEl.textContent = tr('settings.clearedResult');
     }
     showToast('info', tr('toast.keyCleared'));
+  } catch (err) {
+    showToast('error', cleanError(err));
+  }
+}
+
+async function clearMcpKey(): Promise<void> {
+  try {
+    state = await api.updateSettings({ mcpApiKey: '' });
+    if (settingsDraft) settingsDraft.mcpKey = '';
+    modalRootEl.innerHTML = settingsHtml();
+    renderAll();
+    showToast('info', tr('toast.mcpKeyCleared'));
   } catch (err) {
     showToast('error', cleanError(err));
   }
@@ -1972,6 +2062,12 @@ function handleAction(action: string, el: HTMLElement, event: Event): void {
     }
     case 'summarize':
       void summarize(id, el.dataset.force === '1');
+      break;
+    case 'refresh-fulltext':
+      void requestFullText(id, true);
+      break;
+    case 'clear-mcp-key':
+      void clearMcpKey();
       break;
     case 'rank':
       void rankNow();

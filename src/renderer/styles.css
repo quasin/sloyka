@@ -2133,3 +2133,35 @@ details.advanced .advanced-body {
   padding-top: 10px;
   border-top: 1px dashed var(--border);
 }
+
+/* ------------------------------------------------------------- full article */
+
+.fulltext-panel {
+  padding-bottom: 14px;
+}
+
+.fulltext-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.fulltext-toolbar .about-line {
+  margin: 0;
+}
+
+.fulltext-loading {
+  padding: 4px 0 6px;
+}
+
+.fulltext-frame {
+  display: block;
+  width: 100%;
+  height: min(72vh, 860px);
+  min-height: 420px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: #fff;
+}

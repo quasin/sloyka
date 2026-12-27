@@ -1,6 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, protocol, shell, Tray } from 'electron';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   analyzeArticleWithAi,
@@ -15,6 +15,7 @@ import {
 } from './ai';
 import { DeepSeekError } from './deepseek';
 import { fetchFeed, parseOpml } from './feeds';
+import { fetchFullTextSingleHtml } from './fulltext';
 import { articleIdFor, serializeState, Store } from './store';
 import { checkForUpdates, getUpdateStatus, initUpdater, installUpdate, stopUpdater, updatesSupported } from './updater';
 import { resolveUiLanguage, t, type UiLang } from '../shared/i18n';
@@ -43,6 +44,7 @@ let refreshTimer: NodeJS.Timeout | null = null;
 let tray: Tray | null = null;
 
 const summarizeInFlight = new Map<string, Promise<Article>>();
+const fullTextInFlight = new Map<string, Promise<Article>>();
 const translationInFlight = new Map<string, Promise<void>>();
 const aiPending = new Set<string>();
 let aiBatchTotal = 0;
@@ -76,6 +78,7 @@ function effectiveSettings(): Settings {
   return {
     ...s,
     deepseekApiKey: s.deepseekApiKey || process.env.DEEPSEEK_API_KEY || '',
+    mcpApiKey: s.mcpApiKey || process.env.SLOYKA_MCP_API_KEY || '',
     baseUrl: process.env.SLOYKA_DEEPSEEK_BASE_URL || s.baseUrl,
     // Russian interface means Russian AI output and Russian article translations.
     language: uiLang() === 'ru' ? 'ru' : s.language,
@@ -84,7 +87,9 @@ function effectiveSettings(): Settings {
 
 function serialize(): SerializedState {
   const out = serializeState(store.state);
-  out.settings.hasApiKey = effectiveSettings().deepseekApiKey.length > 0;
+  const effective = effectiveSettings();
+  out.settings.hasApiKey = effective.deepseekApiKey.length > 0;
+  out.settings.hasMcpKey = effective.mcpApiKey.length > 0;
   return out;
 }
 
@@ -119,6 +124,62 @@ function openExternalSafe(rawUrl: string): void {
     throw new Error('Only http(s) links can be opened');
   }
   void shell.openExternal(url.toString());
+}
+
+const FULLTEXT_SCHEME = 'sloyka-fulltext';
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: FULLTEXT_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
+]);
+
+function fullTextDirPath(): string {
+  return join(dataDir, 'fulltext');
+}
+
+function isSafeArticleFileId(id: string): boolean {
+  return /^[A-Za-z0-9_-]{1,80}$/.test(id);
+}
+
+function fullTextFilePath(id: string): string {
+  if (!isSafeArticleFileId(id)) throw new Error('Invalid article id');
+  return join(fullTextDirPath(), `${id}.html`);
+}
+
+async function saveFullTextHtml(id: string, html: string): Promise<number> {
+  const file = fullTextFilePath(id);
+  await mkdir(fullTextDirPath(), { recursive: true });
+  const tmp = `${file}.tmp`;
+  await writeFile(tmp, html, 'utf8');
+  await rename(tmp, file);
+  return Date.now();
+}
+
+function registerFullTextProtocol(): void {
+  const csp =
+    "default-src 'none'; img-src data: blob: https: http:; style-src 'unsafe-inline' data:; font-src data: https: http:; media-src data: https: http:;";
+  protocol.handle(FULLTEXT_SCHEME, async (request) => {
+    try {
+      const url = new URL(request.url);
+      const id = url.hostname === 'article' ? url.pathname.replace(/^\/+/, '') : '';
+      if (!isSafeArticleFileId(id)) return new Response('Not found', { status: 404 });
+      const file = join(fullTextDirPath(), `${id}.html`);
+      if (!existsSync(file)) return new Response('Not found', { status: 404 });
+      const html = await readFile(file, 'utf8');
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': csp,
+          'cache-control': 'no-store',
+        },
+      });
+    } catch (err) {
+      console.error('[fulltext] failed to serve saved article:', err);
+      return new Response('Failed to load saved article', { status: 500 });
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -367,6 +428,67 @@ function scheduleSummarize(id: string, force: boolean): Promise<Article> {
       broadcast({ type: 'ai-progress', pending: aiPending.size, done: aiBatchDone, total: aiBatchTotal });
     }
   });
+  return task;
+}
+
+function fetchFullArticle(id: string, force = false): Promise<Article> {
+  const article = requireArticle(id);
+  const file = fullTextFilePath(id);
+  if (!force && existsSync(file)) {
+    if (article.fullTextStatus !== 'done') {
+      const updated =
+        store.patchArticle(id, {
+          fullTextStatus: 'done',
+          fullTextError: undefined,
+          fullTextSavedAt: article.fullTextSavedAt ?? Date.now(),
+        }) ?? article;
+      store.scheduleSave();
+      emitArticle(updated);
+      return Promise.resolve(updated);
+    }
+    return Promise.resolve(article);
+  }
+  const existing = fullTextInFlight.get(id);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const settings = effectiveSettings();
+    if (!settings.mcpApiKey) {
+      const message = t(uiLang(), 'fulltext.noKey');
+      const failed = store.patchArticle(id, { fullTextStatus: 'error', fullTextError: message }) ?? article;
+      store.scheduleSave();
+      emitArticle(failed);
+      throw new Error(message);
+    }
+    const pending = store.patchArticle(id, { fullTextStatus: 'pending', fullTextError: undefined });
+    if (pending) emitArticle(pending);
+    try {
+      const result = await fetchFullTextSingleHtml(article.link, settings.mcpApiKey, {
+        fetchImpl: (input, init) => net.fetch(input, init),
+      });
+      const savedAt = await saveFullTextHtml(id, result.html);
+      const updated =
+        store.patchArticle(id, {
+          fullTextStatus: 'done',
+          fullTextError: undefined,
+          fullTextSavedAt: savedAt,
+        }) ?? article;
+      store.scheduleSave();
+      emitArticle(updated);
+      return updated;
+    } catch (err) {
+      const message = (err as Error).message || 'Full article fetch failed';
+      const failed = store.patchArticle(id, { fullTextStatus: 'error', fullTextError: message }) ?? article;
+      store.scheduleSave();
+      emitArticle(failed);
+      throw new Error(message);
+    }
+  })();
+  fullTextInFlight.set(id, task);
+  task.then(
+    () => fullTextInFlight.delete(id),
+    () => fullTextInFlight.delete(id),
+  );
   return task;
 }
 
@@ -637,6 +759,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.refreshSource, (_e, id: string) => refreshSingleSource(id));
 
   ipcMain.handle(IPC.summarizeArticle, (_e, id: string, force?: boolean) => summarizeArticle(id, Boolean(force)));
+  ipcMain.handle(IPC.fetchFullArticle, (_e, id: string, force?: boolean) => fetchFullArticle(id, Boolean(force)));
 
   ipcMain.handle(IPC.rankArticles, async () => {
     const ids = [...store.state.articles]
@@ -818,6 +941,15 @@ function createWindow(): void {
     }
     return { action: 'deny' };
   });
+  mainWindow.webContents.on('will-frame-navigate', (details) => {
+    if (details.url.startsWith(`${FULLTEXT_SCHEME}://`) || details.url === 'about:blank') return;
+    details.preventDefault();
+    try {
+      openExternalSafe(details.url);
+    } catch {
+      /* ignore */
+    }
+  });
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const current = mainWindow?.webContents.getURL() ?? '';
     if (url !== current) {
@@ -915,6 +1047,7 @@ if (!gotLock) {
   app.whenReady().then(() => {
     dataDir = process.env.SLOYKA_DATA_DIR || app.getPath('userData');
     store = new Store(dataDir);
+    registerFullTextProtocol();
     registerIpc();
     initUpdater((update) => broadcast({ type: 'update-status', update }));
     buildMenu();

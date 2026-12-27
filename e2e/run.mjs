@@ -232,6 +232,7 @@ const dataDir = mkdtempSync(join(tmpdir(), 'sloyka-e2e-'));
 const seedState = {
   settings: {
     deepseekApiKey: '',
+    mcpApiKey: '',
     model: 'deepseek-chat',
     baseUrl: deepseekBase,
     interests: 'AI, TypeScript, startups',

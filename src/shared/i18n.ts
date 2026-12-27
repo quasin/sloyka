@@ -184,6 +184,29 @@ const MESSAGES = {
   'detail.readOn': { en: 'Read on {source}', ru: 'Читать на {source}' },
   'detail.by': { en: 'By {author}', ru: 'Автор: {author}' },
 
+  'fulltext.title': { en: 'Full article', ru: 'Полная новость' },
+  'fulltext.loading': {
+    en: 'Fetching the rendered page via 2Captcha MCP and saving it locally…',
+    ru: 'Загружаем отрендеренную страницу через 2Captcha MCP и сохраняем локально…',
+  },
+  'fulltext.savedNote': { en: 'Saved locally · {time}', ru: 'Сохранено локально · {time}' },
+  'fulltext.refresh': { en: 'Refresh', ru: 'Обновить' },
+  'fulltext.retry': { en: 'Try again', ru: 'Повторить' },
+  'fulltext.load': { en: 'Load full article', ru: 'Загрузить полную новость' },
+  'fulltext.failed': {
+    en: 'Could not fetch the full article: {error}',
+    ru: 'Не удалось загрузить полную новость: {error}',
+  },
+  'fulltext.noKey': {
+    en: 'No 2Captcha MCP key configured — add one in Settings.',
+    ru: 'MCP-ключ 2Captcha не задан — добавьте его в настройках.',
+  },
+  'fulltext.noKeyHint': {
+    en: 'Add a 2Captcha MCP key in Settings to load full articles as single-file HTML with images and CSS.',
+    ru: 'Добавьте MCP-ключ 2Captcha в настройках, чтобы загружать полные новости как одностраничный HTML с картинками и CSS.',
+  },
+  'fulltext.openSettings': { en: 'Open settings', ru: 'Открыть настройки' },
+
   'digest.heroTitle': { en: 'Your personal briefing', ru: 'Ваш персональный дайджест' },
   'digest.heroDescAi': {
     en: 'DeepSeek ({model}) reads your top stories and writes a briefing shaped by your interests.',
@@ -272,6 +295,25 @@ const MESSAGES = {
     en: 'OpenAI-compatible endpoint. Default: https://api.deepseek.com',
     ru: 'OpenAI-совместимый адрес. По умолчанию: https://api.deepseek.com',
   },
+  'settings.sectionMcp': { en: 'Full article (2Captcha MCP)', ru: 'Полная новость (2Captcha MCP)' },
+  'settings.mcpKey': { en: 'MCP API key', ru: 'MCP API-ключ' },
+  'settings.mcpKeyPlaceholderSaved': {
+    en: 'Saved key •••••••• (leave blank to keep)',
+    ru: 'Ключ сохранён •••••••• (оставьте пустым, чтобы не менять)',
+  },
+  'settings.mcpKeyPlaceholderNew': {
+    en: 'API key from 2captcha.com/setting',
+    ru: 'API-ключ из 2captcha.com/setting',
+  },
+  'settings.mcpKeyHintSaved': {
+    en: 'A 2Captcha MCP key is stored locally. Enter a new key to replace it, or clear it to disable full-article loading.',
+    ru: 'MCP-ключ 2Captcha хранится локально. Введите новый, чтобы заменить, или очистите, чтобы отключить загрузку полных новостей.',
+  },
+  'settings.mcpKeyHint': {
+    en: 'Used to render full articles through mcp.2captcha.com as single-file HTML (JavaScript-rendered text, inlined images and CSS), saved in your Sloyka data folder. Stored locally with file mode 600.',
+    ru: 'Используется для загрузки полных новостей через mcp.2captcha.com в виде одностраничного HTML (отрендеренный JavaScript текст, встроенные картинки и CSS), с сохранением в папке данных Sloyka. Хранится локально с правами 600.',
+  },
+  'toast.mcpKeyCleared': { en: 'MCP key cleared', ru: 'MCP-ключ удалён' },
   'settings.sectionRefresh': { en: 'Refreshing & automation', ru: 'Обновление и автоматизация' },
   'settings.refreshEvery': { en: 'Refresh every (min)', ru: 'Обновлять каждые (мин)' },
   'settings.refreshHint': { en: '0 disables auto-refresh', ru: '0 — автообновление выключено' },

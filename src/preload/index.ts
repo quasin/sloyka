@@ -14,6 +14,7 @@ const api: SloykaApi = {
   fetchFeeds: () => ipcRenderer.invoke(IPC.fetchFeeds),
   refreshSource: (id) => ipcRenderer.invoke(IPC.refreshSource, id),
   summarizeArticle: (id, force) => ipcRenderer.invoke(IPC.summarizeArticle, id, force),
+  fetchFullArticle: (id, force) => ipcRenderer.invoke(IPC.fetchFullArticle, id, force),
   rankArticles: () => ipcRenderer.invoke(IPC.rankArticles),
   generateDigest: () => ipcRenderer.invoke(IPC.generateDigest),
   deleteDigest: (id) => ipcRenderer.invoke(IPC.deleteDigest, id),

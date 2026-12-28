@@ -21,6 +21,9 @@ export interface FullTextOptions {
   endpoint?: string;
   timeoutMs?: number;
   resourceTimeoutMs?: number;
+  initTimeoutMs?: number;
+  initRetries?: number;
+  retryDelayMs?: number;
 }
 
 export interface InlineOptions {
@@ -104,6 +107,26 @@ function parseMcpBody(raw: string): McpJsonRpcResponse | null {
   return last;
 }
 
+// The hosted 2Captcha MCP server sleeps when idle: its first request after a
+// pause can take over a minute (and its origin occasionally answers a
+// transient Cloudflare 5xx). Give the initialize handshake a long timeout and
+// retry it on transient failures instead of failing the whole article fetch.
+const MCP_INIT_TIMEOUT_MS = 120_000;
+const MCP_INIT_RETRIES = 1;
+const MCP_INIT_RETRY_DELAY_MS = 2_000;
+
+class McpTransientError extends FullTextError {}
+
+interface McpClientOptions {
+  initTimeoutMs: number;
+  initRetries: number;
+  retryDelayMs: number;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+
 class McpClient {
   private nextId = 1;
   private sessionId: string | null = null;
@@ -112,6 +135,7 @@ class McpClient {
     private readonly endpoint: string,
     private readonly apiKey: string,
     private readonly fetchImpl: FetchLike,
+    private readonly options: McpClientOptions,
   ) {}
 
   private async post(payload: unknown, timeoutMs: number): Promise<Response> {
@@ -139,11 +163,21 @@ class McpClient {
       res = await this.post({ jsonrpc: '2.0', id, method, params }, timeoutMs);
     } catch (err) {
       const msg = (err as Error).message || 'network error';
-      throw new FullTextError(`2Captcha MCP request failed: ${msg}`);
+      throw new McpTransientError(`2Captcha MCP request failed: ${msg}`);
     }
-    const raw = await res.text();
+    let raw: string;
+    try {
+      raw = await res.text();
+    } catch (err) {
+      const msg = (err as Error).message || 'network error';
+      throw new McpTransientError(`2Captcha MCP response failed: ${msg}`);
+    }
     if (!res.ok) {
-      throw new FullTextError(`2Captcha MCP HTTP ${res.status}: ${summarize(raw)}`);
+      const message = `2Captcha MCP HTTP ${res.status}: ${summarize(raw)}`;
+      if (res.status >= 500 || res.status === 429 || res.status === 408) {
+        throw new McpTransientError(message);
+      }
+      throw new FullTextError(message);
     }
     let msg: McpJsonRpcResponse | null;
     try {
@@ -151,21 +185,31 @@ class McpClient {
     } catch {
       throw new FullTextError('2Captcha MCP returned an invalid JSON response');
     }
-    if (!msg) throw new FullTextError('2Captcha MCP returned an empty response');
+    if (!msg) throw new McpTransientError('2Captcha MCP returned an empty response');
     if (msg.error) throw new FullTextError(msg.error.message || '2Captcha MCP request failed');
     return msg;
   }
 
   async initialize(): Promise<void> {
-    await this.request(
-      'initialize',
-      {
-        protocolVersion: '2025-03-26',
-        capabilities: {},
-        clientInfo: { name: 'sloyka', version: '0.1' },
-      },
-      30000,
-    );
+    const retries = Math.max(0, Math.floor(this.options.initRetries));
+    for (let attempt = 0; ; attempt++) {
+      this.sessionId = null;
+      try {
+        await this.request(
+          'initialize',
+          {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'sloyka', version: '0.1' },
+          },
+          this.options.initTimeoutMs,
+        );
+        break;
+      } catch (err) {
+        if (!(err instanceof McpTransientError) || attempt >= retries) throw err;
+        await delay(this.options.retryDelayMs * (attempt + 1));
+      }
+    }
     try {
       const res = await this.post({ jsonrpc: '2.0', method: 'notifications/initialized' }, 15000);
       await res.text();
@@ -222,7 +266,11 @@ export async function fetchFullTextSingleHtml(
   const endpoint = options.endpoint || process.env.SLOYKA_MCP_URL || DEFAULT_MCP_ENDPOINT;
   const fetchImpl: FetchLike = options.fetchImpl ?? ((input, init) => fetch(input, init));
   const timeoutMs = options.timeoutMs ?? 120_000;
-  const client = new McpClient(endpoint, key, fetchImpl);
+  const client = new McpClient(endpoint, key, fetchImpl, {
+    initTimeoutMs: options.initTimeoutMs ?? MCP_INIT_TIMEOUT_MS,
+    initRetries: options.initRetries ?? MCP_INIT_RETRIES,
+    retryDelayMs: options.retryDelayMs ?? MCP_INIT_RETRY_DELAY_MS,
+  });
   await client.initialize();
 
   let finalUrl = parsed.toString();

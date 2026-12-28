@@ -238,6 +238,104 @@ test('fetchFullTextSingleHtml surfaces blocked pages as errors', async () => {
   );
 });
 
+test('fetchFullTextSingleHtml retries a transient cold-start initialize failure', async () => {
+  let initAttempts = 0;
+  const pageHtml =
+    '<html><head><title>Story</title></head><body><article><p>Recovered after cold start with enough content.</p></article></body></html>';
+  const fetchImpl = async (_input: string, init?: RequestInit): Promise<Response> => {
+    const payload = JSON.parse(String(init?.body ?? '{}')) as { method?: string; params?: { name?: string } };
+    if (payload.method === 'initialize') {
+      initAttempts++;
+      if (initAttempts === 1) throw new Error('The operation was aborted due to timeout');
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { serverInfo: { name: 'mock' } } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (payload.method === 'notifications/initialized') return new Response('', { status: 202 });
+    if (payload.method === 'tools/call') {
+      let text = '';
+      if (payload.params?.name === 'browser_navigate') {
+        text = JSON.stringify({ url: 'https://news.test/story', status: 200, blocked: false });
+      } else if (payload.params?.name === 'browser_scroll') {
+        text = JSON.stringify({ scrolled: true });
+      } else if (payload.params?.name === 'browser_get_html') {
+        text = pageHtml;
+      }
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 2, result: { content: [{ type: 'text', text }], isError: false } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const result = await fetchFullTextSingleHtml('https://news.test/story', 'test-key', {
+    endpoint: 'https://mcp.test/mcp',
+    fetchImpl,
+    initRetries: 1,
+    retryDelayMs: 0,
+  });
+  assert.equal(initAttempts, 2);
+  assert.ok(result.html.includes('Recovered after cold start'));
+});
+
+test('fetchFullTextSingleHtml retries a transient Cloudflare 5xx initialize response', async () => {
+  let initAttempts = 0;
+  const fetchImpl = async (_input: string, init?: RequestInit): Promise<Response> => {
+    const payload = JSON.parse(String(init?.body ?? '{}')) as { method?: string; params?: { name?: string } };
+    if (payload.method === 'initialize') {
+      initAttempts++;
+      if (initAttempts === 1) return new Response('Web server is down', { status: 521 });
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), { status: 200 });
+    }
+    if (payload.method === 'notifications/initialized') return new Response('', { status: 202 });
+    if (payload.method === 'tools/call') {
+      const text =
+        payload.params?.name === 'browser_get_html'
+          ? '<html><head><title>Story</title></head><body><article><p>Warm server response with enough content.</p></article></body></html>'
+          : JSON.stringify({ url: 'https://news.test/story', blocked: false });
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 2, result: { content: [{ type: 'text', text }] } }),
+        { status: 200 },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const result = await fetchFullTextSingleHtml('https://news.test/story', 'test-key', {
+    endpoint: 'https://mcp.test/mcp',
+    fetchImpl,
+    initRetries: 1,
+    retryDelayMs: 0,
+  });
+  assert.equal(initAttempts, 2);
+  assert.ok(result.html.includes('Warm server response'));
+});
+
+test('fetchFullTextSingleHtml does not retry non-transient MCP errors', async () => {
+  let initAttempts = 0;
+  const fetchImpl = async (_input: string, init?: RequestInit): Promise<Response> => {
+    const payload = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+    if (payload.method === 'initialize') {
+      initAttempts++;
+      return new Response('unauthorized', { status: 401 });
+    }
+    return new Response('', { status: 202 });
+  };
+
+  await assert.rejects(
+    fetchFullTextSingleHtml('https://news.test/story', 'test-key', {
+      endpoint: 'https://mcp.test/mcp',
+      fetchImpl,
+      initRetries: 2,
+      retryDelayMs: 0,
+    }),
+    /HTTP 401/,
+  );
+  assert.equal(initAttempts, 1);
+});
+
 test('MCP key setting is sanitized, hidden from serialized state and reported as hasMcpKey', () => {
   const base = { ...DEFAULT_SETTINGS };
   const next = sanitizeSettings(base, { mcpApiKey: '  mcp-token  ' });
